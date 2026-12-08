@@ -30,19 +30,34 @@ func withRenameat2ExchangeAnswer(t *testing.T, answer error) {
 	t.Cleanup(func() { renameat2Exchange = previous })
 }
 
-// casTestNeighbours lists every name in the target's directory other than the
-// target itself, so a test can assert that nothing at all survives — intent,
-// swap, capture, or a staging temporary — rather than only the names a glob
-// happens to know about.
+// casTestNeighbours inventories exchange residue separately from persistent locks.
 func casTestNeighbours(t *testing.T, path string) []string {
 	t.Helper()
-	entries, err := os.ReadDir(filepath.Dir(path))
+	parent := filepath.Dir(path)
+	entries, err := os.ReadDir(parent)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var names []string
 	for _, entry := range entries {
-		if entry.Name() != filepath.Base(path) {
+		switch entry.Name() {
+		case filepath.Base(path):
+		case ".aoci":
+			runtime := filepath.Join(parent, ".aoci")
+			want := []string{"cas-locks", "cas-locks/.gitignore", "cas-locks/" + filepath.Base(path),
+				"cas-locks/" + filepath.Base(path) + "/lock", "cas-locks/" + filepath.Base(path) + "/lock.mutex"}
+			var got []string
+			err := filepath.WalkDir(runtime, func(current string, _ os.DirEntry, err error) error {
+				if err != nil || current == runtime {
+					return err
+				}
+				got = append(got, strings.TrimPrefix(current, runtime+"/"))
+				return nil
+			})
+			if err != nil || strings.Join(got, "\n") != strings.Join(want, "\n") {
+				t.Fatalf("unexpected CAS lock runtime: %v (%v)", got, err)
+			}
+		default:
 			names = append(names, entry.Name())
 		}
 	}
