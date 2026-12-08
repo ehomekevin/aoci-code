@@ -511,11 +511,35 @@ func finishPlannedAtomicBatch(
 	retainRecovery, lockHeld bool,
 	start time.Time,
 ) (*AtomicBatchOutcome, *Fail) {
-	if plan.volumePlan.codeReceipt != nil && plan.volumePlan.codeReceipt.IsRevision() && len(plan.volumePlan.targets) == 0 {
-		if err := codebatch.RetireReceipt(root, plan.volumePlan.codeReceipt.BatchID); err != nil {
-			return nil, revisionConflict("receipt_retire_failed")
+	if recovery := plan.volumePlan.recovery; recovery != nil && recovery.archived && recovery.RevisionBaselinePostSHA != "" {
+		if fail := confirmArchivedRevision(root, plan); fail != nil {
+			return nil, fail
 		}
-		return &AtomicBatchOutcome{Items: plan.outcomes, Volume: plan.volumeID(), Volumes: plan.volumeIDs(), BaselineComplete: true}, nil
+		return &AtomicBatchOutcome{Items: plan.outcomes, Volume: plan.volumeID(), Volumes: plan.volumeIDs(),
+			BaselineComplete: true, AlreadyApplied: true, RecoveredCount: len(plan.outcomes)}, nil
+	}
+	if receipt := plan.volumePlan.codeReceipt; receipt != nil && receipt.IsRevision() && len(plan.volumePlan.targets) == 0 {
+		volumeSHA, err := afs.HashRegularFileInRoot(root, receipt.CodeVolumePath)
+		if err != nil || volumeSHA != receipt.CodeVolumeSHA256 {
+			return nil, revisionConflict("volume_preimage_changed")
+		}
+		if guardID, _ := externalGuardMismatch(root, plan.changeEnvelope); guardID != "" {
+			return nil, revisionConflict("volume_preimage_changed")
+		}
+		if _, baselineSHA, err := volumeRecoveryBaselinePreimage(root); err != nil || baselineSHA != plan.volumePlan.revisionNoOpBaselineSHA {
+			return nil, revisionConflict("baseline_preimage_changed")
+		}
+		outcome := &AtomicBatchOutcome{Items: plan.outcomes, Volume: plan.volumeID(), Volumes: plan.volumeIDs(), BaselineComplete: true}
+		if receipt.CompletedNoOp != nil {
+			outcome.AlreadyApplied = true
+			outcome.RecoveredCount = len(plan.outcomes)
+			return outcome, nil
+		}
+		completion := codebatch.NoOpCompletion{SubmissionSHA256: plan.batchKey, BaselineSHA256: plan.volumePlan.revisionNoOpBaselineSHA}
+		if err := codebatch.CompleteRevisionNoOp(root, *receipt, completion); err != nil {
+			return nil, revisionConflict("no_op_completion_failed")
+		}
+		return outcome, nil
 	}
 	if plan.volumePlan != nil && plan.volumePlan.allPost {
 		var baselineNote string

@@ -285,6 +285,15 @@ Only the Code Volume Baseline record changes, using exact CAS and the
 existing Entries recovery receipt with both Baseline digests. Ordinary
 governance is reported as assessed and can remain unaligned.
 
+Code and Database authoring receipt publication shares the repository index
+lock with targeted Apply. Active targeted Entries recovery may resume only
+from the proven preimage pair, Code postimage with Baseline preimage, or the
+proven postimage pair. An archived receipt proves only the already-existing
+postimage pair and cannot authorize writes or rollback. A complete unchanged
+revision records its exact submission digest and Baseline binding without
+publishing formal assets. A retry of the same submission is idempotent. A new
+issuance for the same targets uses a new batch identity.
+
 Maintain also accepts the additive optional input intent=cognition_optimization
 with an optional object_refs filter of canonical code: references. It is valid
 only for an aligned Volumes v1 Code layout with no budget violation: Maintain

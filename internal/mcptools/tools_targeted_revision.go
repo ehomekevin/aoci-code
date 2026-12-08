@@ -14,6 +14,7 @@ import (
 	"github.com/aoci-spec/aoci-code/internal/codebatch"
 	"github.com/aoci-spec/aoci-code/internal/cognition"
 	"github.com/aoci-spec/aoci-code/internal/cognitionoptimization"
+	"github.com/aoci-spec/aoci-code/internal/cognitiontxn"
 	"github.com/aoci-spec/aoci-code/internal/dbcognition"
 	afs "github.com/aoci-spec/aoci-code/internal/fs"
 	"github.com/aoci-spec/aoci-code/internal/index"
@@ -73,7 +74,7 @@ func handleTargetedRevisionMaintain(root, serviceVersion string, input maintainI
 	}
 	ids := parallelIdentitiesOf(facts, loaded.set)
 	ordered, _ := codebatch.Select(candidates, 0)
-	plan, publish, err := codebatch.PrepareBatch(ids, "", ordered, ordered, limit, transport)
+	plan, publish, err := codebatch.PrepareRevisionBatch(root, ids, ordered, limit, transport)
 	if err != nil {
 		return failResult(revisionConflict("invalid_plan"))
 	}
@@ -253,6 +254,9 @@ func refuseConcurrentRevisionBatch(root string, loaded *cognitionRepoCtx, facts 
 	return nil
 }
 
+// Lets tests move unrelated source bytes between the two governance assessments.
+var beforeRevisionProjectedGovernance = func(string) {}
+
 // Validate the scope and the postimage using the same planner used by ordinary
 // writes. The governor still sees the coherent on-disk Code Volume/Baseline
 // pair while it reads the projected entries, relations and budgets from set.
@@ -295,6 +299,7 @@ func validateRevisionProjection(root string, loaded *cognitionRepoCtx, facts *vo
 	if !slices.Equal(prior, next) {
 		return revisionConflict("outside_description_fields")
 	}
+	beforeRevisionProjectedGovernance(root)
 	projectedFacts, err := volumegovernance.Assess(root, loaded.cfg, projected)
 	if err != nil {
 		return revisionConflict("projected_governance_unavailable")
@@ -323,6 +328,53 @@ func revisionFindingsEqual(before, after []volumegovernance.Finding, targets map
 		}
 	}
 	return true
+}
+
+// Read both participants as one transaction stage before settling or writing
+// either of them. An archived transaction is evidence of completion only.
+func validateRevisionRecoveryPair(root string, recovery *atomicBatchRecovery) *Fail {
+	if recovery == nil || recovery.RevisionBaselinePostSHA == "" {
+		return nil
+	}
+	volume := recovery.Assets[0]
+	volumeState, _, err := cognitiontxn.Classify(filepath.Join(root, filepath.FromSlash(volume.Path)),
+		volume.PreSHA256, volume.PostSHA256, false)
+	if err != nil || (volumeState != cognitiontxn.StatePreimage && volumeState != cognitiontxn.StatePostimage) {
+		return revisionConflict("volume_recovery_conflict")
+	}
+	baselineState, _, err := cognitiontxn.Classify(filepath.Join(root, ".aoci", "baseline.json"),
+		recovery.BaselinePreSHA, recovery.RevisionBaselinePostSHA, false)
+	if err != nil || (baselineState != cognitiontxn.StatePreimage && baselineState != cognitiontxn.StatePostimage) {
+		return revisionConflict("baseline_recovery_conflict")
+	}
+	if recovery.archived && (volumeState != cognitiontxn.StatePostimage || baselineState != cognitiontxn.StatePostimage) {
+		return revisionConflict("archived_postimage_required")
+	}
+	if baselineState == cognitiontxn.StatePostimage && volumeState != cognitiontxn.StatePostimage {
+		return revisionConflict("recovery_order_conflict")
+	}
+	return nil
+}
+
+func confirmArchivedRevision(root string, plan *atomicBatchPlan) *Fail {
+	recovery := plan.volumePlan.recovery
+	if fail := validateRevisionRecoveryPair(root, recovery); fail != nil {
+		return fail
+	}
+	pending, err := cognitiontxn.Pending(root)
+	if err != nil || len(pending) != 0 {
+		return revisionConflict("recovery_or_formal_conflict")
+	}
+	volume := recovery.Assets[0]
+	digest, err := afs.HashRegularFileInRoot(root, volume.Path)
+	if err != nil || digest != volume.PostSHA256 || recoveryGuardMismatch(root, recovery) != "" {
+		return revisionConflict("archived_postimage_required")
+	}
+	_, baselineSHA, err := volumeRecoveryBaselinePreimage(root)
+	if err != nil || baselineSHA != recovery.RevisionBaselinePostSHA {
+		return revisionConflict("archived_postimage_required")
+	}
+	return nil
 }
 
 type revisionBaselineWrite struct {

@@ -290,7 +290,15 @@ governance stops, pending recovery and inconsistent formal bindings prevent
 issuance or a fresh Apply. Apply keeps other Entry bytes and source Baseline
 records and checks that unrelated governance findings match. The Code Volume
 fingerprint is advanced with the new Volume through guarded recovery. The
-ordinary governance verdict still comes from the remaining work.
+ordinary governance verdict still comes from the remaining work. Code and
+Database receipt publication uses the same index lock as targeted Apply.
+
+The active recovery receipt accepts Code and Baseline both before publication,
+Code published with Baseline still at its preimage, or both published. An
+archived receipt acknowledges only the exact pair already published. An
+unchanged submission records its completion without writing either asset.
+An exact retry can acknowledge that completion, and a fresh batch for the
+same targets receives a new identity.
 
 The projected CognitionSet must pass the same loader, FRAS-v2, Volume boundary,
 Meta dictionary, identity, and single-Entry relation form checks before the existing Diff/P-23,

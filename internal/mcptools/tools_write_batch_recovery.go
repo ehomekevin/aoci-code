@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -24,6 +25,7 @@ import (
 )
 
 type atomicBatchRecovery struct {
+	archived                bool                                 // Runtime provenance, never serialized.
 	Version                 int                                  `json:"version"`
 	BatchKey                string                               `json:"batch_key"`
 	PreIndexSHA256          string                               `json:"pre_index_sha256"`
@@ -383,6 +385,22 @@ func CompleteUpdateEntriesAtomicRecovery(root string, items []AtomicUpdateItem) 
 	}
 	batchKey := atomicBatchKey(normalized)
 	if recovery, err := loadAtomicBatchRecovery(root, batchKey); err == nil && (recovery.Version == 2 || recovery.Version == 3 || recovery.Version == 4) {
+		if recovery.RevisionBaselinePostSHA != "" {
+			lock, lockErr := afs.AcquireIndexLock(root)
+			if lockErr != nil {
+				return lockErr
+			}
+			defer lock.Release()
+			recovery, err = loadAtomicBatchRecovery(root, batchKey)
+			if err != nil {
+				return err
+			}
+			// Completion may archive only the terminal pair.
+			recovery.archived = true
+			if fail := validateRevisionRecoveryPair(root, recovery); fail != nil {
+				return errors.New(fail.Msg)
+			}
+		}
 		_, _, archiveErr := archiveAtomicBatchRecoveryByKey(root, batchKey)
 		return archiveErr
 	}
@@ -396,7 +414,12 @@ func CompleteUpdateEntriesAtomicRecovery(root string, items []AtomicUpdateItem) 
 // a proven preimage or postimage; otherwise the caller must Resume or hard
 // block according to the existing recovery policy.
 func RollbackUpdateEntriesAtomicRecovery(root string, items []AtomicUpdateItem) error {
-	plan, fail := planUpdateEntriesAtomic(root, items, false)
+	lock, err := afs.AcquireIndexLock(root)
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
+	plan, fail := planUpdateEntriesAtomicWithBatchesLocked(root, items, explicitVolumeBatchIDs{})
 	if fail != nil {
 		return fmt.Errorf("entries_rollback_plan_failed[%s]: %s", fail.Code, fail.Msg)
 	}
@@ -404,11 +427,9 @@ func RollbackUpdateEntriesAtomicRecovery(root string, items []AtomicUpdateItem) 
 		return fmt.Errorf("entries_rollback_recovery_unavailable")
 	}
 	recovery := plan.volumePlan.recovery
-	lock, err := afs.AcquireIndexLock(root)
-	if err != nil {
-		return err
+	if recovery.archived {
+		return fmt.Errorf("entries_rollback_recovery_unavailable")
 	}
-	defer lock.Release()
 	if guardID := recoveryGuardMismatch(root, recovery); guardID != "" {
 		return fmt.Errorf("entries_rollback_guard_changed: %s", guardID)
 	}

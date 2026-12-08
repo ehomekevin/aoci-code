@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -283,4 +284,204 @@ func readTargetedRevisionFiles(t *testing.T, root string, paths ...string) map[s
 		result[path] = data
 	}
 	return result
+}
+
+func TestTargetedRevisionSerializesCompetingIssuance(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		scope string
+		db    bool
+	}{
+		{name: "ordinary_code", scope: cognition.ScopeCode},
+		{name: "ordinary_database", db: true},
+		{name: "explicit_database", scope: cognition.ScopeDatabase, db: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var root, ref string
+			if tc.db {
+				root = databaseCognitionWriteFixture(t, []string{"users"})
+				ref = "code:main.go"
+			} else {
+				root = buildManagedScopeCognitionOptimizationRepo(t, 3)
+				ref = revisionFirst
+				writeVolumeTestFile(t, root, "optimized/0002.go", "package optimized\nconst Value2 = -1\n")
+			}
+			first, second := connectMCPClient(t, root), connectMCPClient(t, root)
+			batch := issuedRevision(t, first, ref)
+			args := map[string]any{}
+			if tc.scope != "" {
+				args["scope"] = tc.scope
+			}
+			probe := make(chan string, 1)
+			original := beforeVolumeBatchCommitLocked
+			t.Cleanup(func() { beforeVolumeBatchCommitLocked = original })
+			beforeVolumeBatchCommitLocked = func(lockedRoot string) {
+				if lockedRoot == root {
+					probe <- callVolumeToolQuiet(second, "aoci_maintain", args)
+				}
+			}
+			raw := callVolumeTool(t, first, "aoci_update_entry", optimizationUpdateArguments(batch, appendRevisionDetail))
+			select {
+			case during := <-probe:
+				if strings.Contains(during, `"batch_id":`) || !strings.Contains(during, "[write_conflict]") {
+					t.Fatalf("competing Maintain was not excluded at the locked commit: %s", during)
+				}
+			default:
+				t.Fatal("targeted Apply did not reach the locked commit")
+			}
+			if !strings.Contains(raw, `"status":"applied"`) {
+				t.Fatalf("targeted Apply failed: %s", raw)
+			}
+			if after := callVolumeTool(t, second, "aoci_maintain", args); !strings.Contains(after, `"batch_id":`) {
+				t.Fatalf("competing work was not issuable after the lock released: %s", after)
+			}
+		})
+	}
+}
+
+func appendRevisionDetail(_ int, item optimizationCandidatePayload) string {
+	return strings.Replace(item.ExistingEntry, " | R:", " (reviewed) | R:", 1)
+}
+
+func TestTargetedRevisionRejectsImpossibleActiveRecoveryPair(t *testing.T) {
+	root := buildManagedScopeCognitionOptimizationRepo(t, 3)
+	paths := []string{"aoci.code.txt", ".aoci/baseline.json"}
+	pre := readTargetedRevisionFiles(t, root, paths...)
+	session := connectMCPClient(t, root)
+	args := optimizationUpdateArguments(issuedRevision(t, session, revisionFirst), replaceRevisionDescription)
+
+	original := saveVolumeGovernanceReceipt
+	t.Cleanup(func() { saveVolumeGovernanceReceipt = original })
+	saveVolumeGovernanceReceipt = func(string, *atomicBatchPlan, *atomicBatchRecovery) (string, error) {
+		return "", errors.New("interrupted after Baseline publication")
+	}
+	raw := callVolumeTool(t, session, "aoci_update_entry", args)
+	saveVolumeGovernanceReceipt = original
+	post := readTargetedRevisionFiles(t, root, paths...)
+	if !strings.Contains(raw, `"status":"stopped"`) || bytes.Equal(pre[paths[0]], post[paths[0]]) ||
+		bytes.Equal(pre[paths[1]], post[paths[1]]) {
+		t.Fatalf("fixture did not retain the active receipt at the terminal pair: %s", raw)
+	}
+	writeVolumeTestFile(t, root, paths[0], string(pre[paths[0]]))
+	assertRevisionStoppedWithoutWrites(t, root, session, args, "targeted_revision_recovery_order_conflict")
+
+	// The same active receipt can still finish from a valid durable pair.
+	writeVolumeTestFile(t, root, paths[0], string(post[paths[0]]))
+	raw = callVolumeTool(t, session, "aoci_update_entry", args)
+	if !strings.Contains(raw, `"status":"applied"`) || !reflect.DeepEqual(post, readTargetedRevisionFiles(t, root, paths...)) {
+		t.Fatalf("active recovery could not complete from its terminal pair: %s", raw)
+	}
+}
+
+func TestTargetedRevisionArchivedRecoveryOnlyProvesPostimage(t *testing.T) {
+	for _, pending := range []bool{false, true} {
+		name := "competing_batch"
+		if pending {
+			name = "pending_recovery"
+		}
+		t.Run(name, func(t *testing.T) {
+			root := buildManagedScopeCognitionOptimizationRepo(t, 3)
+			paths := []string{"aoci.code.txt", ".aoci/baseline.json"}
+			pre := readTargetedRevisionFiles(t, root, paths...)
+			first, second := connectMCPClient(t, root), connectMCPClient(t, root)
+			args := optimizationUpdateArguments(issuedRevision(t, first, revisionFirst), replaceRevisionDescription)
+			if raw := callVolumeTool(t, first, "aoci_update_entry", args); !strings.Contains(raw, `"status":"applied"`) {
+				t.Fatalf("fixture did not complete the revision: %s", raw)
+			}
+			for _, path := range paths {
+				writeVolumeTestFile(t, root, path, string(pre[path]))
+			}
+			writeVolumeTestFile(t, root, "optimized/0002.go", "package optimized\nconst Value2 = -1\n")
+			ordinary := maintainVolumeBatch(t, second)
+			if ordinary.CodePlan == nil {
+				t.Fatalf("fixture did not issue the competing batch: %#v", ordinary)
+			}
+			if pending {
+				original := writeAtomicIndex
+				t.Cleanup(func() { writeAtomicIndex = original })
+				writeAtomicIndex = func(path string, data []byte, expected string) error {
+					if err := original(path, data, expected); err != nil {
+						return err
+					}
+					return errors.New("interrupted ordinary Code publication")
+				}
+				cut := applyVolumeBatch(t, second, codeBatchArguments(wireCodePlan(ordinary)))
+				writeAtomicIndex = original
+				if cut.Status != autoStatusStopped || !cut.FormalWritesStarted {
+					t.Fatalf("fixture did not leave a pending ordinary transaction: %#v", cut)
+				}
+				writeVolumeTestFile(t, root, paths[0], string(pre[paths[0]]))
+				if !verifyRevisionGovernance(t, root).RecoveryPending {
+					t.Fatal("ordinary transaction is not pending")
+				}
+			}
+			assertRevisionStoppedWithoutWrites(t, root, first, args, "targeted_revision_archived_postimage_required")
+		})
+	}
+}
+
+func TestTargetedRevisionNoOpReplaysExactRequest(t *testing.T) {
+	root := buildManagedScopeCognitionOptimizationRepo(t, 3)
+	paths := []string{"aoci.code.txt", ".aoci/baseline.json"}
+	before := readTargetedRevisionFiles(t, root, paths...)
+	first := connectMCPClient(t, root)
+	batch := issuedRevision(t, first, revisionFirst)
+	args := optimizationUpdateArguments(batch, func(_ int, item optimizationCandidatePayload) string { return item.ExistingEntry })
+	second := connectMCPClient(t, root)
+	for _, session := range []*mcp.ClientSession{first, second} {
+		raw := callVolumeTool(t, session, "aoci_update_entry", args)
+		var outcome optimizationUpdatePayload
+		if err := json.Unmarshal([]byte(raw), &outcome); err != nil || outcome.Status != autoStatusApplied ||
+			outcome.Applied != 0 || outcome.FormalWritesStarted || !reflect.DeepEqual(before, readTargetedRevisionFiles(t, root, paths...)) {
+			t.Fatalf("no-op request did not complete without formal writes: %s", raw)
+		}
+	}
+	if current := issuedRevision(t, second, revisionFirst); current.CodePlan.BatchID == batch.CodePlan.BatchID {
+		t.Fatal("a new revision reused a completed draft identity")
+	}
+	changedArgs := optimizationUpdateArguments(batch, replaceRevisionDescription)
+	assertRevisionStoppedWithoutWrites(t, root, second, changedArgs, "targeted_revision_completed_no_op_replay_mismatch")
+}
+
+func TestTargetedRevisionApplyChecksUnrelatedGovernance(t *testing.T) {
+	root := buildManagedScopeCognitionOptimizationRepo(t, 3)
+	session := connectMCPClient(t, root)
+	batch := issuedRevision(t, session, revisionFirst)
+
+	original := beforeRevisionProjectedGovernance
+	t.Cleanup(func() { beforeRevisionProjectedGovernance = original })
+	var once sync.Once
+	probe := make(chan error, 1)
+	beforeRevisionProjectedGovernance = func(repo string) {
+		if repo == root {
+			once.Do(func() {
+				probe <- os.WriteFile(filepath.Join(repo, "optimized/0002.go"),
+					[]byte("package optimized\nconst Value2 = -999\n"), 0o644)
+			})
+		}
+	}
+	assertRevisionStoppedWithoutWrites(t, root, session, optimizationUpdateArguments(batch, replaceRevisionDescription),
+		"targeted_revision_unrelated_governance_changed")
+	if err := <-probe; err != nil {
+		t.Fatal(err)
+	}
+	facts := verifyRevisionGovernance(t, root)
+	if !reflect.DeepEqual(facts.CodeDrift.Stale, []string{"optimized/0002.go"}) {
+		t.Fatalf("fixture did not introduce exactly one unrelated finding: %#v", facts.CodeDrift)
+	}
+}
+
+func assertRevisionStoppedWithoutWrites(t *testing.T, root string, session *mcp.ClientSession, args map[string]any, reason string) {
+	t.Helper()
+	paths := []string{"aoci.code.txt", ".aoci/baseline.json"}
+	before := readTargetedRevisionFiles(t, root, paths...)
+	raw := callVolumeTool(t, session, "aoci_update_entry", args)
+	var outcome optimizationUpdatePayload
+	if err := json.Unmarshal([]byte(raw), &outcome); err != nil || outcome.Status != autoStatusStopped ||
+		outcome.Applied != 0 || outcome.FormalWritesStarted || !strings.Contains(raw, reason) {
+		t.Fatalf("expected %s without formal writes, got %s", reason, raw)
+	}
+	if !reflect.DeepEqual(before, readTargetedRevisionFiles(t, root, paths...)) {
+		t.Fatal("rejected revision changed the Code Volume or Baseline")
+	}
 }

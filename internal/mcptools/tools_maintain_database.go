@@ -318,6 +318,10 @@ func handleDatabaseMaintain(root, mcpServiceVersion, requestedScope string) *mcp
 }
 
 func handleDatabaseMaintainWithSession(root, mcpServiceVersion, requestedScope string, refreshSession *cognitionRefreshSession) *mcp.CallToolResult {
+	return handleDatabaseMaintainAttempt(root, mcpServiceVersion, requestedScope, refreshSession, false)
+}
+
+func handleDatabaseMaintainAttempt(root, mcpServiceVersion, requestedScope string, refreshSession *cognitionRefreshSession, issueLocked bool) *mcp.CallToolResult {
 	start := time.Now()
 	loaded, fail := loadCognitionCtx(root)
 	if fail != nil {
@@ -372,6 +376,19 @@ func handleDatabaseMaintainWithSession(root, mcpServiceVersion, requestedScope s
 		result.Findings = append(result.Findings, "code_siblings_outstanding")
 		result.NextAction = machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch
 	default:
+		if !issueLocked {
+			lock, lockErr := afs.AcquireIndexLock(root)
+			if lockErr != nil {
+				return failResult(maintainLockFailure(lockErr))
+			}
+			defer lock.Release()
+			return handleDatabaseMaintainAttempt(root, mcpServiceVersion, requestedScope, refreshSession, true)
+		}
+		pending, pendingErr := cognitiontxn.Pending(root)
+		if pendingErr != nil || len(pending) > 0 {
+			return failResult(&Fail{Code: errWriteConflict, Msg: "database_candidate_batch_recovery_pending",
+				Hint: writeMessage("entry.batch.hint.close_pending")})
+		}
 		assembled, contractErr := buildAuthoringContract(loaded.cfg, loaded.set.Meta.Raw, []string{cognition.ScopeDatabase})
 		if contractErr != nil {
 			return failResult(&Fail{Code: errInternal, Msg: "database_authoring_contract_invalid"})

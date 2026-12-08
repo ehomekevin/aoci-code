@@ -257,7 +257,7 @@ func handleVolumeMaintainAttempt(root, serviceVersion, requestedScope string, in
 	planMarker := codebatch.ParallelPlanMarker(root)
 	facts, state, err := volumegovernance.AssessWithSnapshot(root, loaded.cfg, loaded.set)
 	var badBaseline *volumegovernance.BaselineRestoreError
-	assessment := codePlanAssessment{planMarker: planMarker, restore: true}
+	assessment := codePlanAssessment{planMarker: planMarker, guardAllAssets: true}
 	switch {
 	case errors.As(err, &badBaseline):
 		assessment.baselineSHA256 = badBaseline.BaselineSHA256
@@ -461,6 +461,20 @@ func handleVolumeMaintainAttempt(root, serviceVersion, requestedScope string, in
 			result.releasePlanLock()
 			result.releasePlanLock = nil
 		}
+	}
+	// L4 holds its lock through publication. Single and Database-only batches
+	// must share that exclusion before publishing any new authoring receipt.
+	if (result.publishCodeBatch != nil || result.DatabasePlan != nil) && result.releasePlanLock == nil {
+		publishAssessment := codePlanAssessment{baselineSHA256: facts.BaselineSHA256,
+			planMarker: planMarker, guardAllAssets: true, recoveryPending: facts.RecoveryPending}
+		release, moved, lockErr := lockPlanOnLoadedVolume(root, loaded, &publishAssessment)
+		if lockErr != nil {
+			return failResult(maintainLockFailure(lockErr))
+		}
+		if moved {
+			return reload()
+		}
+		defer release()
 	}
 	if result.DatabasePlan != nil {
 		if err := dbcognition.PublishPlan(root, *result.DatabasePlan); err != nil {
@@ -709,9 +723,8 @@ func buildVolumeCodeCandidates(root string, loaded *cognitionRepoCtx, result *vo
 	// The plan records are read and written under the index lock, on the
 	// Volume bytes this call loaded: a sibling's Apply that landed since is
 	// no reason to judge the plan broken, the call starts over instead. Work
-	// that fits one batch with no plan on record touches no plan record and
-	// takes no lock, as Maintain never did: a lock a killed writer left
-	// behind must not hold up an ordinary Maintain. Plan records are only
+	// that fits one batch with no plan on record takes the lock at receipt
+	// publication instead of during planning. Plan records are only
 	// ever dropped under the lock, so an unlocked Maintain can never remove
 	// a plan another session recorded after this one looked.
 	beforePlanRecordsCheck(root)
