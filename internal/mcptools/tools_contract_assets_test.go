@@ -162,8 +162,8 @@ func TestMCPMaintainOptimizationInputSchemaIsAdditive(t *testing.T) {
 			t.Fatalf("aoci_maintain intent schema is invalid: %#v", intent)
 		}
 		intentEnum, ok := intent["enum"].([]any)
-		if !ok || len(intentEnum) != 3 || intentEnum[0] != "cognition_optimization" || intentEnum[1] != "human_approval" ||
-			intentEnum[2] != "observe_review" {
+		if !ok || len(intentEnum) != 4 || intentEnum[0] != "cognition_optimization" || intentEnum[1] != "targeted_revision" ||
+			intentEnum[2] != "human_approval" || intentEnum[3] != "observe_review" {
 			t.Fatalf("aoci_maintain intent enum is invalid: %#v", intent["enum"])
 		}
 		request, ok := properties["approval_request"].(map[string]any)

@@ -24,17 +24,18 @@ import (
 )
 
 type atomicBatchRecovery struct {
-	Version          int                                  `json:"version"`
-	BatchKey         string                               `json:"batch_key"`
-	PreIndexSHA256   string                               `json:"pre_index_sha256"`
-	PostIndexSHA256  string                               `json:"post_index_sha256"`
-	BaselinePreState string                               `json:"baseline_pre_state,omitempty"`
-	BaselinePreSHA   string                               `json:"baseline_pre_sha256,omitempty"`
-	Assets           []atomicBatchRecoveryAsset           `json:"assets,omitempty"`
-	Guards           []atomicBatchRecoveryGuard           `json:"guards,omitempty"`
-	CodeBatchID      string                               `json:"code_batch_id,omitempty"`
-	DatabaseBatchID  string                               `json:"database_batch_id,omitempty"`
-	DatabaseBindings []atomicBatchRecoveryDatabaseBinding `json:"database_bindings,omitempty"`
+	Version                 int                                  `json:"version"`
+	BatchKey                string                               `json:"batch_key"`
+	PreIndexSHA256          string                               `json:"pre_index_sha256"`
+	PostIndexSHA256         string                               `json:"post_index_sha256"`
+	BaselinePreState        string                               `json:"baseline_pre_state,omitempty"`
+	BaselinePreSHA          string                               `json:"baseline_pre_sha256,omitempty"`
+	RevisionBaselinePostSHA string                               `json:"revision_baseline_post_sha256,omitempty"`
+	Assets                  []atomicBatchRecoveryAsset           `json:"assets,omitempty"`
+	Guards                  []atomicBatchRecoveryGuard           `json:"guards,omitempty"`
+	CodeBatchID             string                               `json:"code_batch_id,omitempty"`
+	DatabaseBatchID         string                               `json:"database_batch_id,omitempty"`
+	DatabaseBindings        []atomicBatchRecoveryDatabaseBinding `json:"database_bindings,omitempty"`
 }
 
 type atomicBatchRecoveryAsset struct {
@@ -214,6 +215,11 @@ func decodeAtomicBatchRecovery(data []byte, batchKey string) (*atomicBatchRecove
 	}
 	if recovery.BatchKey != batchKey || !validRecoverySHA256(recovery.PreIndexSHA256) || !validRecoverySHA256(recovery.PostIndexSHA256) {
 		return nil, fmt.Errorf("entries_batch_recovery_receipt_invalid")
+	}
+	if recovery.RevisionBaselinePostSHA != "" && (recovery.Version != 4 || recovery.BaselinePreState != "present" ||
+		!validRecoverySHA256(recovery.RevisionBaselinePostSHA) || recovery.CodeBatchID == "" ||
+		recovery.DatabaseBatchID != "" || len(recovery.Assets) != 1 || recovery.Assets[0].VolumeID != cognition.ScopeCode) {
+		return nil, fmt.Errorf("targeted_revision_recovery_invalid")
 	}
 	if recovery.Version == 1 {
 		if len(recovery.Assets) != 0 || recovery.CodeBatchID != "" || recovery.DatabaseBatchID != "" || len(recovery.DatabaseBindings) != 0 {

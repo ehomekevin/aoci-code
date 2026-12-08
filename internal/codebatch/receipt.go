@@ -552,6 +552,17 @@ func validateReceipt(receipt Receipt) error {
 	if err := validateTargets(receipt.Targets, true); err != nil {
 		return err
 	}
+	if receipt.IsRevision() {
+		if receipt.LogicalPlan != "" || len(receipt.AllTargets) != 0 {
+			return fmt.Errorf("code_revision_receipt_invalid")
+		}
+	}
+	for _, target := range receipt.Targets {
+		if (target.Change == ChangeRevise) != receipt.IsRevision() ||
+			(target.Change == ChangeRevise && target.ExistingEntry == "") {
+			return fmt.Errorf("code_revision_receipt_invalid")
+		}
+	}
 	// A receipt that still carries its complete plan (written before
 	// v0.2.0-rc4) is checked against it as it always was.
 	planHeld := len(receipt.AllTargets) > 0
@@ -593,7 +604,7 @@ func validateTargets(targets []Target, requireCandidateID bool) error {
 	for _, target := range targets {
 		path, err := afs.NormalizeRelPath(target.Path)
 		if err != nil || path != target.Path || target.ObjectRef != "code:"+target.Path || target.ObjectRef <= previous ||
-			(target.Change != "create" && target.Change != "update") || !validSHA256(target.SourceSHA256) ||
+			(target.Change != "create" && target.Change != "update" && target.Change != ChangeRevise) || !validSHA256(target.SourceSHA256) ||
 			(requireCandidateID && !validSHA256(target.CandidateID)) || (!requireCandidateID && target.CandidateID != "") {
 			return fmt.Errorf("code_candidate_target_invalid")
 		}
@@ -683,4 +694,40 @@ func RetireReceipt(root, batchID string) error {
 		}
 	}
 	return nil
+}
+
+// CurrentSingleReceipts returns current, non-parallel drafts except the batch
+// the caller is reissuing or applying. Parallel batches require replay proof.
+func CurrentSingleReceipts(root string, ids ParallelIdentities, except string) ([]Receipt, error) {
+	entries, err := os.ReadDir(filepath.Dir(receiptPath(root, "")))
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	var current []Receipt
+	for _, entry := range entries {
+		stem, suffix := strings.CutSuffix(entry.Name(), ".json")
+		if !suffix || entry.IsDir() {
+			continue
+		}
+		batchID, matched := strings.CutPrefix(stem, receiptPrefix)
+		if !matched {
+			batchID, matched = strings.CutPrefix(stem, legacyReceiptPrefix)
+		}
+		if !matched || !validSHA256(batchID) || batchID == except || seen[batchID] {
+			continue
+		}
+		seen[batchID] = true
+		receipt, err := LoadReceipt(root, batchID)
+		if err != nil || receipt.BatchID != batchID {
+			return nil, fmt.Errorf("code_candidate_batch_state_unavailable")
+		}
+		if receipt.LogicalPlan == "" && ReceiptCurrent(root, receipt, ids.CompositeIdentity, ids.ScopePolicyIdentity, ids.CodeVolumePath, ids.CodeVolumeSHA256) {
+			current = append(current, receipt)
+		}
+	}
+	return current, nil
 }

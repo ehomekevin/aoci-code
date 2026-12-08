@@ -748,8 +748,9 @@ func handleMCPUpdateBatchReviewed(
 	if request != nil {
 		observeRequest = request.ObserveReview
 		explicitBatches = explicitVolumeBatchIDs{
-			Code:     strings.ToLower(strings.TrimSpace(request.CodeBatchID)),
-			Database: strings.ToLower(strings.TrimSpace(request.BatchID)),
+			ObserveReview: request.ObserveReview != nil,
+			Code:          strings.ToLower(strings.TrimSpace(request.CodeBatchID)),
+			Database:      strings.ToLower(strings.TrimSpace(request.BatchID)),
 		}
 	}
 	input, misnamed, bindingFail := fillIssuedBindings(root, input)

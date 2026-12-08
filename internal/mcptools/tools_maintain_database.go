@@ -34,7 +34,10 @@ type maintainIn struct {
 	BatchID string `json:"batch_id,omitempty"`
 }
 
-const maintainIntentCognitionOptimization = "cognition_optimization"
+const (
+	maintainIntentCognitionOptimization = "cognition_optimization"
+	maintainIntentTargetedRevision      = "targeted_revision"
+)
 
 type databaseMaintainResult struct {
 	Version                 int                              `json:"version"`
@@ -141,6 +144,9 @@ func maintainInput(root, mcpServiceVersion string, input maintainIn, refreshSess
 	}
 	if input.ObserveReview != nil {
 		return failResult(&Fail{Code: errBadArgs, Msg: "maintain_observe_review_requires_observe_review_intent"})
+	}
+	if input.Intent == maintainIntentTargetedRevision {
+		return handleTargetedRevisionMaintain(root, mcpServiceVersion, input, refreshSession)
 	}
 	// A Root overview write cut short is rolled forward here, so it never
 	// stands in the way as a pending receipt.

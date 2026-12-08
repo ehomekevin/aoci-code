@@ -273,6 +273,25 @@ the constraint or returns the Entry unchanged, and an all-unchanged batch is a
 valid result. `aoci verify` and `aoci check` report S coverage per C band and
 suggest this pass when more than a quarter of the C7+ Entries carry `S:-`.
 
+Use `aoci_maintain` with `intent=targeted_revision` and a nonempty list of
+canonical `code:<path>` values in `object_refs` to correct existing Code Entry
+descriptions while other ordinary governance work remains. Every requested
+Entry must exist and its Index-role source must match the raw Baseline digest.
+The request issues one complete batch within the configured limits. Submit
+every candidate through `aoci_update_entry` with `code_batch_id` from
+`code_plan.batch_id`, its `path`, and its full `new_entry`. Keep the Entry's
+identity and Tag. Only F/R/A/S may change. An unchanged Entry may be returned
+with the batch. The request takes no removals, Database batch, Observe review
+or `apply_valid`.
+
+A rejected target stops the entire issuance. `rejected_targets` names each
+ineligible reference and its reason. Active competing Code or Database batches, hard
+governance stops, pending recovery and inconsistent formal bindings prevent
+issuance or a fresh Apply. Apply keeps other Entry bytes and source Baseline
+records and checks that unrelated governance findings match. The Code Volume
+fingerprint is advanced with the new Volume through guarded recovery. The
+ordinary governance verdict still comes from the remaining work.
+
 The projected CognitionSet must pass the same loader, FRAS-v2, Volume boundary,
 Meta dictionary, identity, and single-Entry relation form checks before the existing Diff/P-23,
 write lock, CAS, AtomicWrite, Baseline, Ledger, governance receipt, and Recovery

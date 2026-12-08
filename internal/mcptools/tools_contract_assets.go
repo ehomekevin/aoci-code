@@ -264,7 +264,7 @@ func localizedMCPSchema(toolName string, descriptions map[string]string) (map[st
 			"scope": map[string]any{"type": "string", "description": descriptions["scope"], "enum": []string{cognition.ScopeCode, cognition.ScopeDatabase, cognition.ScopeAll}},
 			"intent": map[string]any{
 				"type": "string", "description": descriptions["intent"],
-				"enum": []string{"cognition_optimization", machinecontract.MaintainIntentHumanApproval, machinecontract.MaintainIntentObserveReview},
+				"enum": []string{"cognition_optimization", maintainIntentTargetedRevision, machinecontract.MaintainIntentHumanApproval, machinecontract.MaintainIntentObserveReview},
 			},
 			"object_refs": map[string]any{
 				"type": "array", "description": descriptions["object_refs"],

@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/aoci-spec/aoci-code/internal/baseline"
+	"github.com/aoci-spec/aoci-code/internal/codebatch"
 	"github.com/aoci-spec/aoci-code/internal/cognition"
 	afs "github.com/aoci-spec/aoci-code/internal/fs"
 )
@@ -112,9 +113,10 @@ type atomicBatchPlan struct {
 // request so an explicit Code or Database batch ID is still validated even
 // when that domain receives zero Entry items.
 type explicitVolumeBatchIDs struct {
-	ApplyValid bool
-	Code       string
-	Database   string
+	ApplyValid    bool
+	ObserveReview bool
+	Code          string
+	Database      string
 }
 
 // planUpdateEntriesAtomic plans the whole batch on the same initial index version.
@@ -509,6 +511,12 @@ func finishPlannedAtomicBatch(
 	retainRecovery, lockHeld bool,
 	start time.Time,
 ) (*AtomicBatchOutcome, *Fail) {
+	if plan.volumePlan.codeReceipt != nil && plan.volumePlan.codeReceipt.IsRevision() && len(plan.volumePlan.targets) == 0 {
+		if err := codebatch.RetireReceipt(root, plan.volumePlan.codeReceipt.BatchID); err != nil {
+			return nil, revisionConflict("receipt_retire_failed")
+		}
+		return &AtomicBatchOutcome{Items: plan.outcomes, Volume: plan.volumeID(), Volumes: plan.volumeIDs(), BaselineComplete: true}, nil
+	}
 	if plan.volumePlan != nil && plan.volumePlan.allPost {
 		var baselineNote string
 		var baselineComplete bool
@@ -580,7 +588,7 @@ func applyUpdateEntriesAtomicWithBatches(
 	plan, fail := planUpdateEntriesAtomicWithBatches(root, items, dryRun, explicit)
 	if fail != nil {
 		if !dryRun && fail.ParallelSiblingStale {
-			return applyParallelSiblingUnderLock(root, items, source, expectedIndexSHA256, retainRecovery, explicit, start)
+			return applyAtomicBatchUnderLock(root, items, source, expectedIndexSHA256, retainRecovery, explicit, start)
 		}
 		if !dryRun {
 			appendWriteFailEvent(
@@ -611,16 +619,19 @@ func applyUpdateEntriesAtomicWithBatches(
 		}, nil
 	}
 
+	if receipt := plan.volumePlan.codeReceipt; receipt != nil && receipt.IsRevision() {
+		return applyAtomicBatchUnderLock(root, items, source, expectedIndexSHA256, retainRecovery, explicit, start)
+	}
 	return finishPlannedAtomicBatch(root, source, plan, retainRecovery, false, start)
 }
 
-// applyParallelSiblingUnderLock serializes a parallel-plan sibling that hit a
+// applyAtomicBatchUnderLock serializes a parallel-plan sibling that hit a
 // pre-lock ErrPlanStale or ErrVolumePreimageStale on .aoci/lock (spec L4),
 // re-validates against the latest consistent on-disk state using ReplayProves,
 // and commits under the same lock without an extra round trip. Any genuine
 // external edit or rollback still fails closed under the lock, and its
 // restore_formal_assets verdict is captured before releasing the lock.
-func applyParallelSiblingUnderLock(
+func applyAtomicBatchUnderLock(
 	root string,
 	items []AtomicUpdateItem,
 	source string,

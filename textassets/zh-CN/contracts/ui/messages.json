@@ -1220,6 +1220,7 @@
   "volumes.authoring.s_budget": "本仓库按 C 强制执行以下 S token 上限：%s。Meta 的 S rune 配额也同时适用。",
   "volumes.authoring.meta": "作者化任何受影响Volume候选前必须读取authoring_meta。它是aoci_header返回的正式aoci.meta.txt精确原文；运行时instructions只补齐兼容作者化合同，不修改或替代这些字节。",
   "volumes.authoring.transport": "每个候选都直接作为 aoci_update_entry 的参数内联创作；批次大小已按单次调用标定，不需要暂存文件或脚本。先把本批候选的源码读完，宿主允许就并行读；authoring_batch.source_lines 是本批要读的源码行数。读不完的大文件读它的结构和决定行为的部分；Entry 只写这次阅读看到的内容。然后一次提交整批。governance.budget 按 C 展示 R 和 S 的实际 token 上限，预算模式决定是否强制执行。token 数按 UTF-8 字节数除以 3 后向下取整，FRAS 的 rune 上限也同时适用。批次中途丢失上下文时再次调用 aoci_maintain 并创作它返回的批次即可：批次由仓库状态决定，仓库未变时目标与顺序不变（携带本契约的那一轮可能少发几个），已落地的批次不会再发。每次 Apply 后按 next_action 继续。并行波次的 remaining 只计算尚未签发的目标，为 0 时仍可能有兄弟批待提交。Apply 返回已对齐的 terminal_proof 后结束。批次间自动继续。",
+  "volumes.targeted_revision.review": "按 code_batch_id 提交完整的定向修订批次。保留每条 Entry 的身份与 Tag，只修改 F/R/A/S。可原样提交无需修改的条目。",
   "volumes.optimization.review": "selection_reason 为 s_absent_high_importance 的候选是 S:- 的 C7-C9 条目：先到行为被决定的地方看，然后要么写出约束，要么原样重新提交该条目；无变化的批次是合法的优化结果。",
   "cli.short.ui": "为一个或多个仓库启动本地只读状态页",
   "cli.long.ui": "启动一个仅监听回环地址的 HTTP 页面，展示一个或多个仓库的认知索引：身份、索引头、\nCode 与 Database 卷、预算、分块计划、治理漂移、正在运行的 aoci mcp 进程、宿主接入状态，\n以及 Guide 建议的下一步。它读取的是 Verify、Check、Guide、Maintain 共用的同一份事实，\n不加锁、不写任何文件，也不是 MCP 传输。仓库来自 --repo、--also 以及（Linux 上）当前用户\n正在运行的 aoci mcp 进程。\n\n--detach 在后台启动页面（脱离当前 shell），只打印链接；本仓库已有本版本启动的页面时直接复用；旧版本启动的页面要先 --stop。--stop 停止它。",

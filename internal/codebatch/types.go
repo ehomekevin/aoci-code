@@ -6,6 +6,13 @@ package codebatch
 
 import "encoding/json"
 
+// ChangeRevise binds a description-only revision to the receipt identity.
+const ChangeRevise = "revise"
+
+func (receipt Receipt) IsRevision() bool {
+	return len(receipt.Targets) != 0 && receipt.Targets[0].Change == ChangeRevise
+}
+
 type Target struct {
 	CandidateID   string `json:"candidate_id"`
 	ObjectRef     string `json:"object_ref"`

@@ -376,3 +376,49 @@ func receiptHash(values ...string) string {
 func validSHA256(value string) bool {
 	return len(value) == 64 && strings.Trim(value, "0123456789abcdef") == ""
 }
+
+// HasCurrentBatch reports an issued batch whose Database Volume, target
+// states and Evidence are still current. A detached receipt is history.
+func HasCurrentBatch(root string, sources []dbevidence.SourceConfig, assessment Assessment) (bool, error) {
+	if assessment.DatabaseVolumeState != cognition.AssetPresent || assessment.NextAction != machinecontract.DatabaseCognitionActionMaintain {
+		return false, nil
+	}
+	entries, err := os.ReadDir(filepath.Dir(receiptPath(root, "")))
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	items := make(map[string]Item, len(assessment.Items))
+	for _, item := range assessment.Items {
+		items[item.ObjectRef] = item
+	}
+	for _, entry := range entries {
+		stem, suffix := strings.CutSuffix(entry.Name(), ".json")
+		batchID, prefix := strings.CutPrefix(stem, "candidate-")
+		if !prefix || !suffix || entry.IsDir() || !validSHA256(batchID) {
+			continue
+		}
+		receipt, err := LoadReceipt(root, batchID)
+		if err != nil || receipt.BatchID != batchID {
+			return false, fmt.Errorf("database_candidate_batch_state_unavailable")
+		}
+		if receipt.DatabaseVolumeSHA256 != assessment.DatabaseVolumeSHA256 || receipt.DatabaseVolumePath != assessment.DatabaseVolumePath {
+			continue
+		}
+		pending := false
+		for _, target := range receipt.Targets {
+			item := items[target.ObjectRef]
+			if item.State == target.CognitionState && item.TableEvidenceSHA256 == target.TableEvidenceSHA256 &&
+				item.EvidenceVersion == target.EvidenceVersion && item.EvidenceRef == target.EvidenceRef {
+				pending = true
+				break
+			}
+		}
+		if pending && validateReceiptEvidence(root, sources, receipt) == nil {
+			return true, nil
+		}
+	}
+	return false, nil
+}
