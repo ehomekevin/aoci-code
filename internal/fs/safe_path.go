@@ -207,7 +207,7 @@ func walkDirInRoot(root, rel string, create bool, perm os.FileMode) (string, err
 			if !create {
 				break
 			}
-			if mkErr := os.Mkdir(current, perm); mkErr != nil {
+			if mkErr := os.Mkdir(current, perm); mkErr != nil && !errors.Is(mkErr, os.ErrExist) {
 				return "", mkErr
 			}
 			info, statErr = os.Lstat(current)

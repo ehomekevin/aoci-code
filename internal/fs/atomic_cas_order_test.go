@@ -5,7 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"os"
-	"runtime"
+	"path/filepath"
 	"testing"
 )
 
@@ -59,19 +59,78 @@ func TestAtomicWriteCASStoppedBetweenIntentAndSwapRecovers(t *testing.T) {
 
 // A shared lock directory owned by someone else, or not a directory at all,
 // moves this user's CAS locks to a directory of its own (audit G1-06).
-func TestAtomicCASLockDirAvoidsAForeignSharedDirectory(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("TMPDIR does not select the temporary directory on Windows")
-	}
-	tmp := t.TempDir()
-	t.Setenv("TMPDIR", tmp)
-	if got := atomicCASLockDir(); got != tmp+"/aoci-cas-locks" {
-		t.Fatalf("an absent shared directory keeps the shared name: %s", got)
-	}
-	if err := os.WriteFile(tmp+"/aoci-cas-locks", []byte("x"), 0o644); err != nil {
+
+func TestAllAtomicCASOperationsShareTargetKernelLock(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "asset")
+	held, err := acquireAtomicCASLock(target, 0)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if got := atomicCASLockDir(); got == tmp+"/aoci-cas-locks" {
-		t.Fatal("a non-directory in the shared place must not be used")
+	defer held.Release()
+	have, err := held.file.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target+".aoci-cas.intent", []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	previous := tryKernelLock
+	t.Cleanup(func() { tryKernelLock = previous })
+	stopped := errors.New("target lock is held")
+	tryKernelLock = func(file *os.File) (bool, error) {
+		seen, err := file.Stat()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !os.SameFile(have, seen) {
+			t.Fatalf("CAS operation picked a different lock: %s", file.Name())
+		}
+		if busy, err := previous(file); !busy || err != nil {
+			t.Fatalf("CAS operation did not see a busy kernel lock: busy=%v err=%v", busy, err)
+		}
+		return false, stopped
+	}
+	for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(key, t.TempDir())
+	}
+	for _, tc := range []struct {
+		name string
+		run  func() error
+	}{
+		{"create", func() error { return AtomicCreateCAS(target, []byte("new")) }},
+		{"move", func() error { return AtomicMoveCAS(target, filepath.Join(dir, "backup"), "old") }},
+		{"write", func() error { return AtomicWriteCAS(target, []byte("new"), "old") }},
+		{"recover", func() error { return RecoverAtomicWriteCAS(target) }},
+		{"settle", func() error { _, err := SettlePendingAtomicWriteCASDeleteOnly(target); return err }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.run(); !errors.Is(err, stopped) {
+				t.Fatalf("operation bypassed the target lock: %v", err)
+			}
+		})
+	}
+}
+
+func TestAtomicCASLockSurvivesTransactionDirectoryCleanup(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, ".aoci", "transactions", "entries-test", "staging")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, "00.post")
+	held, err := acquireAtomicCASLock(target, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Release()
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := acquireAtomicCASLock(target, 0); !errors.Is(err, ErrLockTimeout) {
+		t.Fatalf("staging cleanup discarded the CAS lock: %v", err)
 	}
 }

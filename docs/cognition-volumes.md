@@ -353,21 +353,32 @@ zero drift; both fields are omitted when no active Baseline exists, and pending
 Observe review (`observed_pending`) does not block Code drift evaluation and
 reports `evaluated`.
 
-When concurrent sessions collide on `aoci_update_entry`, stopped
-`write_conflict` answers separate retryable concurrency from conservative
-stops: stale plans, candidate source changes between Maintain and Update, and
-normal index lock timeouts guide callers to wait briefly and call no-argument
-`aoci_maintain`, whereas a directory lock that cannot auto-reclaim points to
-inspecting `.aoci/lock` and formal-asset restoration blockers keep
-`restore_formal_assets_from_one_commit` consistent across `next_action` and
-`findings[].safe_repair_action`. When `aoci_maintain` itself times out waiting
-for the index lock, it returns an MCP tool error prefixed with
-`[write_conflict]` and `Next step:` guidance. Lock reclaim rules are unchanged;
-the timeout text says when the holder's PID is not running in this process's
-view (it exited or runs in another container or PID namespace) and roughly
-when the stale rule will reclaim the lock, advises ending a long-held holder
-only when its recorded process identity matches, and otherwise asks for
-`.aoci/lock` to be inspected.
+When an index writer is busy, `aoci_update_entry` returns a stopped
+`write_conflict`; wait briefly and call no-argument `aoci_maintain` for a
+current batch. Maintain itself returns an MCP tool error with `Next step:`
+guidance if its lock wait times out. Formal-asset restoration blockers carry
+`restore_formal_assets_from_one_commit` in both `next_action` and
+`findings[].safe_repair_action`. An incompatible lock or filesystem fails
+immediately. Review the lock paths and filesystem after stopping all writers.
+
+On Linux and macOS AOCI uses `flock`; on Windows it uses `LockFileEx`.
+`.aoci/lock.mutex` and its empty hard-link anchor `.aoci/lock` persist across
+Release, process exit, and reboot. The kernel releases ownership on close
+or exit. A missing or replaced mutex with a surviving anchor fails closed.
+Per-target CAS uses the same protocol under `.aoci/cas-locks/`.
+Targets inside a repository's `.aoci` keep their lock in the outermost
+`.aoci`, outside disposable transaction directories. Other targets keep the
+lock in the target's parent. Temporary-directory settings do not split
+ownership. AOCI requires a supported local filesystem with native locking
+and hard links.
+
+Stop all AOCI writers before upgrading or rolling back. Older binaries may
+reject the empty index anchor or use a different CAS namespace. New writers
+reject legacy owner records and directories. Inspect both lock names while
+every writer is stopped before clearing an incompatible legacy lock or
+preparing a downgrade. Leave the live lock files in place during normal use.
+Git checkouts omit these runtime files. An offline filesystem copy must
+exclude them or preserve the hard links.
 
 No-argument Maintain selects the affected domain automatically and emits one
 current machine batch of exact model authoring targets:

@@ -293,9 +293,14 @@ existing Entries recovery receipt with both Baseline digests. Ordinary
 governance is reported as assessed and can remain unaligned.
 
 Ordinary Code and Database authoring receipt publication shares the repository
-index lock with targeted Apply. For regular locks, a recorded matching process
-view permits early takeover when the operating system proves the owner exited.
-Without that proof the usual lock age and liveness conditions apply.
+index lock with targeted Apply. Kernel ownership (flock on macOS and Linux,
+LockFileEx on Windows) ends at close or process exit. The persistent empty
+.aoci/lock.mutex and its .aoci/lock hard-link anchor must identify the same
+regular file. Acquisition fails closed on incompatible paths or filesystems.
+Per-target CAS uses the same protocol independently of the temporary directory.
+For a target within .aoci, the outermost .aoci owns the lock, outside disposable
+transaction directories. Mixed-version writers are unsupported. Stop all writers
+before upgrading or rolling back.
 Active targeted Entries recovery may resume only
 from the proven preimage pair, Code postimage with Baseline preimage, or the
 proven postimage pair. An archived receipt proves only the already-existing
@@ -840,15 +845,11 @@ classes:
   `database_candidate_receipt_stale`),
   candidate source changes between Maintain and Update, and normal index lock
   timeouts instruct the caller to wait briefly and call no-argument
-  `aoci_maintain` rather than resubmitting the stale batch. Lock timeouts keep
-  the existing stale-reclaim rules and distinguish a PID not running in this
-  process's view (exited or in another container/PID namespace, with estimated
-  seconds until stale reclaim), a PID-reused dead holder, a verified live
-  holder past the stale threshold (reporting held minutes and advising
-  termination only when recorded process identity matches), and an unverified
-  long-held holder (reporting held minutes and inspecting `.aoci/lock`).
-- Conservative stop: a directory lock that cannot auto-reclaim points to
-  inspecting `.aoci/lock` instead of looping on `aoci_maintain`; formal-asset
+  `aoci_maintain` rather than resubmitting the stale batch. A lock timeout
+  indicates a busy kernel lock.
+- Conservative stop: an invalid lock identity or unsupported filesystem
+  fails immediately and directs the caller to inspect the lock files and
+  filesystem after stopping all writers. Formal-asset
   restoration blockers (such as an out-of-band Volume edit or hand-deleted
   Entry) keep `restore_formal_assets_from_one_commit` consistent across
   `next_action` and `findings[].safe_repair_action`; pending Recovery and

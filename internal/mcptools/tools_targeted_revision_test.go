@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -526,9 +525,6 @@ func TestOrdinaryMaintainReclaimsExitedWriterLock(t *testing.T) {
 		}
 		os.Exit(0)
 	}
-	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
-		t.Skip("no same-process-view fast reclaim on this platform")
-	}
 	root := buildManagedScopeCognitionOptimizationRepo(t, 3)
 	writeVolumeTestFile(t, root, "optimized/0002.go", "package optimized\nconst Value2 = -1\n")
 	writer := exec.Command(os.Args[0], "-test.run=^TestOrdinaryMaintainReclaimsExitedWriterLock$")
@@ -586,6 +582,35 @@ func TestTargetedRevisionNamesInvalidArchive(t *testing.T) {
 	if !strings.Contains(raw, "targeted_revision_batch_state_unavailable") ||
 		!strings.Contains(raw, filepath.Base(path)) {
 		t.Fatalf("invalid archive was not named: %s", raw)
+	}
+}
+
+func TestTargetedRevisionNamesInvalidCompletionProof(t *testing.T) {
+	root := buildManagedScopeCognitionOptimizationRepo(t, 3)
+	session := connectMCPClient(t, root)
+	first := issuedRevision(t, session, revisionFirst)
+	applyRevisionChange(t, session, first, replaceRevisionDescription)
+	files, err := filepath.Glob(filepath.Join(governanceReceiptDirectory(root), "entries-*.json"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("expected one completion proof: %v (%v)", files, err)
+	}
+	archives, err := filepath.Glob(filepath.Join(root, filepath.FromSlash(entriesRecoveryHistory), "entries-*.json"))
+	if err != nil || len(archives) != 1 {
+		t.Fatalf("expected one archive: %v (%v)", archives, err)
+	}
+	if err := os.WriteFile(files[0], []byte("{broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	paths := []string{"aoci.code.txt", ".aoci/baseline.json"}
+	before := readTargetedRevisionFiles(t, root, paths...)
+	raw := revisionMaintain(t, session, revisionSecond)
+	if !strings.Contains(raw, "targeted_revision_batch_state_unavailable") ||
+		!strings.Contains(raw, ".aoci/governance/"+filepath.Base(files[0])) ||
+		strings.Contains(raw, filepath.Base(archives[0])) {
+		t.Fatalf("refusal must name the damaged proof: %s", raw)
+	}
+	if !reflect.DeepEqual(before, readTargetedRevisionFiles(t, root, paths...)) {
+		t.Fatal("refusal changed the Volume or Baseline")
 	}
 }
 

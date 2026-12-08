@@ -280,7 +280,7 @@ func TestAtomicWriteCASRealLockTimeoutReportsBoundedFacts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	heldLock, err := acquireLockWith(atomicCASLockPath(absTarget), DefaultLockTimeout, 0)
+	heldLock, err := acquireAtomicCASLock(absTarget, DefaultLockTimeout)
 	if err != nil {
 		t.Fatalf("acquire real CAS lock: %v", err)
 	}
@@ -322,6 +322,14 @@ func TestAtomicWriteCASRealReadOnlyDirReportsWriteIntentPermissionDenied(t *test
 	}
 	digest := sha256.Sum256(original)
 	expected := hex.EncodeToString(digest[:])
+
+	lock, err := acquireAtomicCASLock(path, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lock.Release(); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := os.Chmod(dir, 0o555); err != nil {
 		t.Fatal(err)

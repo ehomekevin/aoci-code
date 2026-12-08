@@ -247,16 +247,17 @@ func loadAllEntriesGovernanceReceipts(root string) ([]entriesGovernanceReceipt, 
 			!strings.HasSuffix(entry.Name(), ".json") {
 			continue
 		}
-		data, readErr := os.ReadFile(filepath.Join(governanceReceiptDirectory(root), entry.Name()))
+		path := ".aoci/governance/" + entry.Name()
+		data, readErr := os.ReadFile(filepath.Join(root, filepath.FromSlash(path)))
 		if readErr != nil {
-			return nil, readErr
+			return nil, fmt.Errorf("entries_governance_receipt_read: %s: %w", path, readErr)
 		}
 		receipt, decodeErr := decodeGovernanceReceipt(data)
 		if decodeErr != nil || entry.Name() != "entries-"+receipt.ReceiptID+".json" {
 			if decodeErr == nil {
 				decodeErr = fmt.Errorf("entries_governance_receipt_filename_mismatch")
 			}
-			return nil, decodeErr
+			return nil, fmt.Errorf("entries_governance_receipt_invalid: %s: %w", path, decodeErr)
 		}
 		receipts = append(receipts, *receipt)
 	}
@@ -299,7 +300,7 @@ func archivedRevisionIDs(root string) (map[string]struct{}, error) {
 			if proofs == nil {
 				receipts, err := loadAllEntriesGovernanceReceipts(root)
 				if err != nil {
-					return nil, fmt.Errorf("entries_archive_completion_unavailable: %s", entry.Name())
+					return nil, fmt.Errorf("entries_archive_completion_unavailable: %w", err)
 				}
 				proofs = make(map[string]entriesGovernanceReceipt, len(receipts))
 				for _, proof := range receipts {

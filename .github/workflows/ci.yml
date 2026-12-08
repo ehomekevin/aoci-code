@@ -237,6 +237,8 @@ jobs:
         env:
           AOCI_BIN: ${{ github.workspace }}\build\aoci.exe
         run: python scripts/blackbox/mcp_conformance.py
+      - name: Native Windows index and CAS kernel locks
+        run: go test -count=1 -run '^(TestKernelLockSerializesPinnedWaiters|TestKernelLockSurvivesNamesAndExpiresOnKill|TestAllAtomicCASOperationsShareTargetKernelLock)$' ./internal/fs
       - name: Native Windows Entry exchange regression
         run: go test -count=1 -run '^TestMCPWindowsAtomicBatchReportsBlockedExchange$' ./internal/mcptools
       - name: MCP client deadline regressions

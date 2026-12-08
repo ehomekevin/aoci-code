@@ -29,6 +29,15 @@ func copyRepositoryTree(t *testing.T, from, to string) {
 		if err != nil {
 			return err
 		}
+		// A checkout does not carry local lock names or their inode bindings.
+		if strings.EqualFold(filepath.Base(filepath.Dir(current)), ".aoci") {
+			switch entry.Name() {
+			case "lock", "lock.mutex":
+				return nil
+			case "cas-locks":
+				return filepath.SkipDir
+			}
+		}
 		target := filepath.Join(to, rel)
 		if entry.IsDir() {
 			return os.MkdirAll(target, 0o755)

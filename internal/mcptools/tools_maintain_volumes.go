@@ -1133,8 +1133,9 @@ func maintainLockFailure(lockErr error) *Fail {
 		return lockTimeoutFail(lockErr)
 	}
 	return &Fail{
-		Code: errInternal,
-		Msg:  writeMessage("entry.batch.lock_failed", localeSafeWriteDetail(lockErr.Error())),
-		Hint: writeMessage("entry.write.hint.lock_failed"),
+		Code:         errInternal,
+		Msg:          writeMessage("entry.batch.lock_failed", localeSafeWriteDetail(lockErr.Error())),
+		Hint:         writeMessage("entry.write.hint.lock_failed"),
+		ConflictKind: writeConflictLockUnavailable,
 	}
 }

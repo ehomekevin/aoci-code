@@ -273,112 +273,26 @@ func planUpdateEntriesAtomicWithBatchesMode(
 
 func formatLockTimeoutMessage(lockErr error) string {
 	var timeoutErr *afs.LockTimeoutError
-	if errors.As(lockErr, &timeoutErr) {
-		if timeoutErr.StaleDirNoCAS {
-			return writeMessage("entry.batch.lock_timeout_stale_dir")
-		}
-		timeoutText := timeoutErr.Timeout.String()
-		if timeoutErr.HolderDead && timeoutErr.HolderPID > 0 {
-			if timeoutErr.StaleRemainingSeconds > 0 {
-				return writeMessage("entry.batch.lock_timeout_dead_holder_wait", timeoutText, timeoutErr.HolderPID, timeoutErr.StaleRemainingSeconds)
-			}
-			return writeMessage("entry.batch.lock_timeout_dead_holder", timeoutText, timeoutErr.HolderPID)
-		}
-		if timeoutErr.HolderUnobservable && timeoutErr.HolderPID > 0 {
-			if timeoutErr.StaleRemainingSeconds > 0 {
-				return writeMessage("entry.batch.lock_timeout_unobservable_holder_wait", timeoutText, timeoutErr.HolderPID, timeoutErr.StaleRemainingSeconds)
-			}
-			return writeMessage("entry.batch.lock_timeout_unobservable_holder", timeoutText, timeoutErr.HolderPID)
-		}
-		if timeoutErr.HolderOverStale && timeoutErr.HolderAgeMinutes > 0 {
-			if timeoutErr.HolderIdentityMatched && timeoutErr.HolderPID > 0 {
-				return writeMessage("entry.batch.lock_timeout_holder_long", timeoutText, timeoutErr.HolderPID, timeoutErr.HolderAgeMinutes)
-			}
-			if timeoutErr.HolderPID > 0 {
-				return writeMessage("entry.batch.lock_timeout_holder_long_unverified", timeoutText, timeoutErr.HolderPID, timeoutErr.HolderAgeMinutes)
-			}
-			return writeMessage("entry.batch.lock_timeout_long_unverified", timeoutText, timeoutErr.HolderAgeMinutes)
-		}
-		if timeoutErr.HolderPID > 0 && timeoutErr.HolderCreatedAt != "" {
-			return writeMessage("entry.batch.lock_timeout_holder", timeoutText, timeoutErr.HolderPID, timeoutErr.HolderCreatedAt)
-		}
-		if timeoutErr.HolderPID > 0 {
-			return writeMessage("entry.batch.lock_timeout_holder_pid", timeoutText, timeoutErr.HolderPID)
-		}
-		if timeoutErr.Timeout > 0 {
-			return writeMessage("entry.batch.lock_timeout_wait", timeoutText)
-		}
+	if errors.As(lockErr, &timeoutErr) && timeoutErr.Timeout > 0 {
+		return writeMessage("entry.batch.lock_timeout_wait", timeoutErr.Timeout.String())
 	}
 	return writeMessage("entry.batch.lock_timeout_generic")
 }
 
 func lockTimeoutFail(lockErr error) *Fail {
-	kind := writeConflictLockTimeout
-	hint := writeMessage("entry.batch.hint.lock_timeout")
-	remaining := 0
-	holderPID := 0
-	ageMinutes := 0
-	var timeoutErr *afs.LockTimeoutError
-	if errors.As(lockErr, &timeoutErr) {
-		holderPID = timeoutErr.HolderPID
-		switch {
-		case timeoutErr.StaleDirNoCAS:
-			kind = writeConflictLockTimeoutStaleDir
-			hint = writeMessage("entry.batch.hint.lock_timeout_stale_dir")
-		case timeoutErr.HolderDead:
-			kind = writeConflictLockTimeoutDeadOwner
-			remaining = timeoutErr.StaleRemainingSeconds
-			if remaining > 0 {
-				hint = writeMessage("entry.batch.hint.lock_timeout_dead_wait", remaining)
-			} else {
-				hint = writeMessage("entry.batch.hint.lock_timeout_dead")
-			}
-		case timeoutErr.HolderUnobservable:
-			kind = writeConflictLockTimeoutUnobservableOwner
-			remaining = timeoutErr.StaleRemainingSeconds
-			if remaining > 0 {
-				hint = writeMessage("entry.batch.hint.lock_timeout_unobservable_wait", remaining)
-			} else {
-				hint = writeMessage("entry.batch.hint.lock_timeout_unobservable")
-			}
-		case timeoutErr.HolderOverStale && timeoutErr.HolderAgeMinutes > 0:
-			ageMinutes = timeoutErr.HolderAgeMinutes
-			if timeoutErr.HolderIdentityMatched && holderPID > 0 {
-				kind = writeConflictLockTimeoutLongLive
-				hint = writeMessage("entry.batch.hint.lock_timeout_long", holderPID, ageMinutes)
-			} else {
-				kind = writeConflictLockTimeoutLongUnverified
-				if holderPID > 0 {
-					hint = writeMessage("entry.batch.hint.lock_timeout_long_unverified", holderPID, ageMinutes)
-				} else {
-					hint = writeMessage("entry.batch.hint.lock_timeout_long_unverified_generic", ageMinutes)
-				}
-			}
-		}
-	}
 	return &Fail{
-		Code:                      errWriteConflict,
-		Msg:                       formatLockTimeoutMessage(lockErr),
-		Hint:                      hint,
-		ConflictKind:              kind,
-		LockStaleRemainingSeconds: remaining,
-		LockHolderPID:             holderPID,
-		LockAgeMinutes:            ageMinutes,
-		RawLockErr:                lockErr,
+		Code:         errWriteConflict,
+		Msg:          formatLockTimeoutMessage(lockErr),
+		Hint:         writeMessage("entry.batch.hint.lock_timeout"),
+		ConflictKind: writeConflictLockTimeout,
+		RawLockErr:   lockErr,
 	}
 }
 
 func acquireBatchCommitLock(root string) (*afs.Lock, *Fail) {
 	lock, lockErr := afs.AcquireIndexLock(root)
 	if lockErr != nil {
-		if errors.Is(lockErr, afs.ErrLockTimeout) {
-			return nil, lockTimeoutFail(lockErr)
-		}
-		return nil, &Fail{
-			Code: errInternal,
-			Msg:  writeMessage("entry.batch.lock_failed", localeSafeWriteDetail(lockErr.Error())),
-			Hint: writeMessage("entry.write.hint.lock_failed"),
-		}
+		return nil, maintainLockFailure(lockErr)
 	}
 	return lock, nil
 }

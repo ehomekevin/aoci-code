@@ -878,26 +878,14 @@ def group_c():
     s2.close()
 
     # C2: crash-injection loop around update_entry; property: never wedged.
-    # A postimage can already be aligned when its killed writer still owns a
-    # young lock. The next iteration's Maintain now needs that same lock to
-    # issue a receipt. Wait through the same reclaim window before requiring
-    # a new candidate, and report any other refusal immediately.
-    def maintain_lock_wait(text):
-        return ("[write_conflict] Timed out" in text
-                and "atomic-batch index lock" in text)
-
     wedged = []
     for it in range(6):
         fpath = os.path.join(fx, "pkg", "f005.go")
         with open(fpath, "a") as f:
             f.write(f"\nfunc F005x{it}() int {{ return {9000+it} }}\n")
         sk = Session(fx)
-        for attempt in range(10):
-            m, t, err = maintain(sk)
-            cands = m.get("candidates") or []
-            if cands or not maintain_lock_wait(t) or attempt == 9:
-                break
-            time.sleep(0.3)
+        m, t, err = maintain(sk)
+        cands = m.get("candidates") or []
         if not cands:
             wedged.append(f"it{it}: no candidate after mutation: {t[:130]}"); sk.close(); break
         batch = (m.get("code_plan") or {}).get("batch_id")
@@ -906,23 +894,17 @@ def group_c():
         sk.send_call_noread("aoci_update_entry", {"code_batch_id": batch, "entries": entries})
         time.sleep(random.uniform(0.0, 0.12))
         sk.kill()
-        # Recovery purely through public surfaces. A process killed while
-        # holding .aoci/lock leaves a stale lock that is reclaimed only after
-        # age > 60s AND the owner PID is dead (internal/fs/lock.go); until
-        # then submits return stopped with a write_conflict finding after the
-        # 10s acquire timeout. That window is self-healing by design, so the
-        # loop must outlast it (~90s worst case) instead of judging early.
+        # SIGKILL releases native ownership. Resume the receipted transaction
+        # through the public surfaces without waiting for age-based reclamation.
         recovered = False
-        for attempt in range(10):
+        for _ in range(3):
             rc, v, _, _ = cli(fx, "verify")
             sr = Session(fx)
             m2, t2, err2 = maintain(sr)
             st = m2.get("status")
-            lock_window = maintain_lock_wait(t2)
             if st == "repair_required" and m2.get("candidates"):
                 r2, t2b, _ = submit_batch(sr, m2)
                 if r2.get("status") == "applied": recovered = True
-                elif r2.get("status") == "stopped" and "write_conflict" in t2b: lock_window = True
             elif st in ("applied",) or m2.get("aligned") is True:
                 recovered = True
             elif st == "stopped":
@@ -933,14 +915,12 @@ def group_c():
                 elif m3.get("candidates"):
                     r3, t3b, _ = submit_batch(sr, m3)
                     recovered = r3.get("status") == "applied"
-                    if not recovered and "write_conflict" in t3b: lock_window = True
             sr.close()
             al, _ = fixture_aligned(fx)
             if al and recovered:
                 break
             if al:
                 recovered = True; break
-            time.sleep(8.0 if lock_window else 0.3)
         al, v = fixture_aligned(fx)
         strays = sorted(
             name for name in os.listdir(fx)
@@ -956,9 +936,7 @@ def group_c():
     # by Safe Inventory (never reported as missing/unbaselined or candidates),
     # and recovery during the next aoci_update_entry must delete a content-proven
     # target-bound staging file while leaving unrelated content and untagged
-    # files untouched. Uses its own aligned fixture so a dead-PID .aoci/lock
-    # left by C2's final SIGKILL (after alignment, before lock.Release) cannot
-    # block C3's write for the 60s stale-lock window.
+    # files untouched. Use an independently aligned fixture.
     fx3 = make_fixture("fx-crash-c3", 12)
     s3_init = Session(fx3)
     m3_init, _, _ = maintain(s3_init)
@@ -1309,107 +1287,60 @@ def group_d(bigfx=None):
            f"status={rB.get('status')} code={fB.get('code')} next={nxtB[:80]} act={actB[:80]} after_aligned={mB2.get('aligned')}")
     sA.close(); sB.close()
 
-    # D5 (#241): live holder vs dead (SIGKILL) holder lock-timeout diagnostics.
+    # D5: real cross-process contention and immediate recovery after SIGKILL.
     d5_start = time.monotonic()
     with open(os.path.join(fx, "pkg", "f008.go"), "a") as f:
         f.write("\nfunc F008b() int { return 2008 }\n")
     sL = Session(fx)
     mL, _, _ = maintain(sL)
     lock_path = os.path.join(fx, ".aoci", "lock")
-    holder_ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    holder = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    holder_source = """import fcntl, os, sys
+path = sys.argv[1]
+with open(path + ".mutex", "a+b") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
     try:
-        with open(lock_path, "w") as lf:
-            json.dump({"pid": holder.pid, "token": "bb-live-lock", "created_at": holder_ts}, lf)
-        rL, tL, _ = submit_batch(sL, mL)
-    finally:
-        try:
-            os.remove(lock_path)
-        except FileNotFoundError:
-            pass
-        holder.terminate()
-        try:
-            holder.wait(timeout=5)
-        except Exception:
-            holder.kill()
-    fL = (rL.get("findings") or [{}])[0]
-    msgL = fL.get("message") or ""
-    actL = fL.get("safe_repair_action") or ""
-    nxtL = rL.get("next_action") or ""
-
-    # Dead-owner check: SIGKILL the holder process while lock is still fresh (< 60s stale window).
-    dead_holder = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
-    dead_pid = dead_holder.pid
-    dead_ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    with open(lock_path, "w") as lf:
-        json.dump({"pid": dead_pid, "token": "bb-dead-lock", "created_at": dead_ts}, lf)
-    dead_holder.kill()
-    dead_holder.wait(timeout=5)
-    scan_proc = subprocess.Popen(
-        [BIN, "--repo", fx, "--json", "scan", "--force"],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        os.link(path + ".mutex", path)
+    except FileExistsError:
+        assert os.path.samefile(path + ".mutex", path)
+    print("locked", flush=True)
+    sys.stdin.read()
+"""
+    holder = subprocess.Popen(
+        [sys.executable, "-c", holder_source, lock_path],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
     )
+    scan_proc = None
     try:
-        rD, tD, _ = submit_batch(sL, mL)
+        assert holder.stdout.readline() == "locked\n", "holder did not acquire the native lock"
+        scan_proc = subprocess.Popen([BIN, "--repo", fx, "--json", "scan", "--force"],
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        rL, _, _ = submit_batch(sL, mL)
         scan_out, _ = scan_proc.communicate(timeout=20)
-        scan_rc = scan_proc.returncode
+        scan_json = json.loads(scan_out)
     finally:
-        if scan_proc.poll() is None:
+        if scan_proc is not None and scan_proc.poll() is None:
             scan_proc.kill()
             scan_proc.wait(timeout=5)
-        try:
-            os.remove(lock_path)
-        except FileNotFoundError:
-            pass
-    fD = (rD.get("findings") or [{}])[0]
-    msgD = fD.get("message") or ""
-    actD = fD.get("safe_repair_action") or ""
-    nxtD = rD.get("next_action") or ""
-    m_rem = re.search(r"in about (\d+)s", msgD)
-    rem_sec = int(m_rem.group(1)) if m_rem else 0
-    try:
-        scan_json = json.loads(scan_out)
-    except Exception:
-        scan_json = {}
+        holder.kill()
+        holder.wait(timeout=5)
 
+    fL = (rL.get("findings") or [{}])[0]
+    resume_start = time.monotonic()
     mL2, _, _ = maintain(sL)
     rL2, _, _ = submit_batch(sL, mL2)
-    alL, _ = fixture_aligned(fx)
-    d5_elapsed = time.monotonic() - d5_start
+    resume_elapsed = time.monotonic() - resume_start
+    recovered, _ = fixture_aligned(fx)
     ok_d5 = (
-        rL.get("status") == "stopped"
-        and rL.get("formal_writes_started") is False
-        and rL.get("applied") == 0
-        and fL.get("code") == "write_conflict"
-        and f"pid={holder.pid}" in msgL
-        and holder_ts in msgL
-        and "no longer exists" not in msgL
-        and "non-localized diagnostic" not in msgL
-        and "aoci_maintain" in nxtL
-        and "Another session is currently writing" in nxtL
-        and "Preserve the current state" not in nxtL
-        and "aoci_maintain" in actL
-        and "resubmit the same complete batch" not in actL
-        and rD.get("status") == "stopped"
-        and rD.get("formal_writes_started") is False
-        and rD.get("applied") == 0
-        and fD.get("code") == "write_conflict"
-        and f"pid={dead_pid}" in msgD
-        and "not running in this process's view" in msgD
-        and rem_sec > 0
-        and "non-localized diagnostic" not in msgD
-        and "not running in this process's view" in nxtD
-        and "aoci_maintain" in nxtD
-        and "aoci_maintain" in actD
-        and scan_rc == 10
-        and scan_json.get("error_code") == "index_lock_timeout"
-        and f"pid={dead_pid}" in (scan_json.get("message") or "")
-        and "not running in this process's view" in (scan_json.get("message") or "")
-        and rL2.get("status") == "applied"
-        and alL
+        rL.get("status") == "stopped" and rL.get("formal_writes_started") is False
+        and rL.get("applied") == 0 and fL.get("code") == "write_conflict"
+        and "aoci_maintain" in (rL.get("next_action") or "")
+        and "aoci_maintain" in (fL.get("safe_repair_action") or "")
+        and scan_proc.returncode == 10 and scan_json.get("error_code") == "index_lock_timeout"
+        and rL2.get("status") == "applied" and recovered
+        and resume_elapsed < 10 and os.path.samefile(lock_path, lock_path + ".mutex")
     )
-    record(g, "D5.live-and-dead-lock-timeout-guidance", "PASS" if ok_d5 else "FAIL",
-           f"elapsed={d5_elapsed:.1f}s live_pid={holder.pid} dead_pid={dead_pid} rem_sec={rem_sec} scan_code={scan_json.get('error_code')} scan_rc={scan_rc} recovered={alL}")
+    record(g, "D5.kernel-contention-and-kill-recovery", "PASS" if ok_d5 else "FAIL",
+           f"elapsed={time.monotonic()-d5_start:.1f}s resume={resume_elapsed:.2f}s scan_code={scan_json.get('error_code')} scan_rc={scan_proc.returncode} recovered={recovered}")
     sL.close()
 
     # D2: REAL index-byte change mid-chain must fail closed (overview_snapshot_changed)
