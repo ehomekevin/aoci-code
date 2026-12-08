@@ -443,6 +443,61 @@ func TestTargetedRevisionNoOpReplaysExactRequest(t *testing.T) {
 	assertRevisionStoppedWithoutWrites(t, root, second, changedArgs, "targeted_revision_completed_no_op_replay_mismatch")
 }
 
+func TestTargetedRevisionReissuesArchivedBatchAfterRevert(t *testing.T) {
+	root := buildManagedScopeCognitionOptimizationRepo(t, 3)
+	first := completeRevisionRoundTrip(t, root)
+	session := connectMCPClient(t, root)
+	next := issuedRevision(t, session, revisionFirst)
+	applyRevisionChange(t, session, next, replaceRevisionDescription)
+	if next.CodePlan.BatchID == first.CodePlan.BatchID || next.Candidates[0].CandidateID == first.Candidates[0].CandidateID {
+		t.Fatal("a new revision reused an archived batch or candidate identity")
+	}
+}
+
+func TestTargetedRevisionIgnoresArchivedBatchesWhenIssuingAnotherTarget(t *testing.T) {
+	root := buildManagedScopeCognitionOptimizationRepo(t, 3)
+	completeRevisionRoundTrip(t, root)
+	session := connectMCPClient(t, root)
+	next := issuedRevision(t, session, revisionSecond)
+	applyRevisionChange(t, session, next, replaceRevisionDescription)
+}
+
+func TestTargetedRevisionArchivedBatchCannotSubmitDifferentDescription(t *testing.T) {
+	root := buildManagedScopeCognitionOptimizationRepo(t, 3)
+	first := completeRevisionRoundTrip(t, root)
+	session := connectMCPClient(t, root)
+	changedArgs := optimizationUpdateArguments(first, appendRevisionDetail)
+	assertRevisionStoppedWithoutWrites(t, root, session, changedArgs, "targeted_revision_archived_postimage_required")
+}
+
+func completeRevisionRoundTrip(t *testing.T, root string) optimizationMaintainPayload {
+	t.Helper()
+	const volume = "aoci.code.txt"
+	before := readTargetedRevisionFiles(t, root, volume)
+	session := connectMCPClient(t, root)
+	first := issuedRevision(t, session, revisionFirst)
+	applyRevisionChange(t, session, first, replaceRevisionDescription)
+	restore := issuedRevision(t, session, revisionFirst)
+	applyRevisionChange(t, session, restore, func(_ int, _ optimizationCandidatePayload) string {
+		return first.Candidates[0].ExistingEntry
+	})
+	if !reflect.DeepEqual(before, readTargetedRevisionFiles(t, root, volume)) {
+		t.Fatal("ordinary revision back to the original description did not restore the exact Code Volume")
+	}
+	return first
+}
+
+func applyRevisionChange(t *testing.T, session *mcp.ClientSession, batch optimizationMaintainPayload,
+	author func(int, optimizationCandidatePayload) string) {
+	t.Helper()
+	raw := callVolumeTool(t, session, "aoci_update_entry", optimizationUpdateArguments(batch, author))
+	var outcome optimizationUpdatePayload
+	if err := json.Unmarshal([]byte(raw), &outcome); err != nil || outcome.Status != autoStatusApplied ||
+		outcome.Applied != 1 || !outcome.FormalWritesStarted {
+		t.Fatalf("expected one applied description change, got %s", raw)
+	}
+}
+
 func TestTargetedRevisionApplyChecksUnrelatedGovernance(t *testing.T) {
 	root := buildManagedScopeCognitionOptimizationRepo(t, 3)
 	session := connectMCPClient(t, root)

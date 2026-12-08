@@ -463,10 +463,10 @@ func PrepareBatch(ids ParallelIdentities, logical string, all, selected []Candid
 	return plan, publish, nil
 }
 
-// PrepareRevisionBatch reuses an outstanding draft. Each completed no-op
-// starts a new generation for those targets, while its old receipt is retained
-// so a lost response can be retried. The caller holds the repository index lock.
-func PrepareRevisionBatch(root string, ids ParallelIdentities, candidates []Candidate, limit, transportBytes int) (Plan, func(string) error, error) {
+// PrepareRevisionBatch reuses an outstanding draft. An archived revision or
+// completed no-op starts a new generation without replacing its receipt.
+// The caller reads the archive and prepares issuance under the index lock.
+func PrepareRevisionBatch(root string, ids ParallelIdentities, candidates []Candidate, limit, transportBytes int, archivedRevisions map[string]struct{}) (Plan, func(string) error, error) {
 	if len(candidates) == 0 || len(candidates) > limit {
 		return Plan{}, nil, fmt.Errorf("code_candidate_batch_limit_invalid")
 	}
@@ -477,6 +477,10 @@ func PrepareRevisionBatch(root string, ids ParallelIdentities, candidates []Cand
 		plan, publish := preparePlan(ids.CompositeIdentity, ids.ScopePolicyIdentity, ids.CodeVolumePath,
 			ids.CodeVolumeSHA256, candidates, candidates, limit, "", generation)
 		plan.TransportBudgetBytes = transportBytes
+		if _, archived := archivedRevisions[plan.BatchID]; archived {
+			generation = plan.BatchID
+			continue
+		}
 		if _, err := os.Lstat(receiptPath(root, plan.BatchID)); os.IsNotExist(err) {
 			return plan, publish, nil
 		} else if err != nil {
@@ -751,9 +755,9 @@ func CompleteRevisionNoOp(root string, receipt Receipt, completion NoOpCompletio
 	return afs.AtomicWriteCAS(receiptPath(root, receipt.BatchID), append(next, '\n'), BytesSHA256(append(prior, '\n')))
 }
 
-// CurrentSingleReceipts returns current, non-parallel drafts except the batch
-// the caller is reissuing or applying. Parallel batches require replay proof.
-func CurrentSingleReceipts(root string, ids ParallelIdentities, except string) ([]Receipt, error) {
+// CurrentSingleReceipts returns current single drafts, excluding completed
+// revisions and the batch being reissued or applied. The caller holds the lock.
+func CurrentSingleReceipts(root string, ids ParallelIdentities, except string, archivedRevisions map[string]struct{}) ([]Receipt, error) {
 	entries, err := os.ReadDir(filepath.Dir(receiptPath(root, "")))
 	if os.IsNotExist(err) {
 		return nil, nil
@@ -772,7 +776,8 @@ func CurrentSingleReceipts(root string, ids ParallelIdentities, except string) (
 		if !matched {
 			batchID, matched = strings.CutPrefix(stem, legacyReceiptPrefix)
 		}
-		if !matched || !validSHA256(batchID) || batchID == except || seen[batchID] {
+		_, archived := archivedRevisions[batchID]
+		if !matched || !validSHA256(batchID) || batchID == except || seen[batchID] || archived {
 			continue
 		}
 		seen[batchID] = true

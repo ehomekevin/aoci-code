@@ -235,7 +235,16 @@ func planCognitionVolumeUpdatesMode(
 						return nil, fail
 					}
 					if underLock && receipt.CompletedNoOp == nil {
-						if fail := refuseConcurrentRevisionBatch(root, loaded, facts, receipt.BatchID); fail != nil {
+						archived, err := archivedRevisionIDs(root)
+						if err != nil {
+							return nil, revisionConflict("batch_state_unavailable")
+						}
+						// A changed payload can miss the exact archive key, but
+						// cannot turn the published batch back into a draft.
+						if _, completed := archived[receipt.BatchID]; completed {
+							return nil, revisionConflict("archived_postimage_required")
+						}
+						if fail := refuseConcurrentRevisionBatch(root, loaded, facts, receipt.BatchID, archived); fail != nil {
 							return nil, fail
 						}
 					}

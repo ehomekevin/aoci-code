@@ -74,11 +74,15 @@ func handleTargetedRevisionMaintain(root, serviceVersion string, input maintainI
 	}
 	ids := parallelIdentitiesOf(facts, loaded.set)
 	ordered, _ := codebatch.Select(candidates, 0)
-	plan, publish, err := codebatch.PrepareRevisionBatch(root, ids, ordered, limit, transport)
+	archived, err := archivedRevisionIDs(root)
+	if err != nil {
+		return failResult(revisionConflict("batch_state_unavailable"))
+	}
+	plan, publish, err := codebatch.PrepareRevisionBatch(root, ids, ordered, limit, transport, archived)
 	if err != nil {
 		return failResult(revisionConflict("invalid_plan"))
 	}
-	if fail := refuseConcurrentRevisionBatch(root, loaded, facts, plan.BatchID); fail != nil {
+	if fail := refuseConcurrentRevisionBatch(root, loaded, facts, plan.BatchID, archived); fail != nil {
 		return failResult(fail)
 	}
 	const action = "author_complete_targeted_revision_batch"
@@ -206,7 +210,7 @@ func revisionSourceReason(root string, state *baseline.Baseline, snapshot *manag
 	return ""
 }
 
-func refuseConcurrentRevisionBatch(root string, loaded *cognitionRepoCtx, facts *volumegovernance.Facts, batchID string) *Fail {
+func refuseConcurrentRevisionBatch(root string, loaded *cognitionRepoCtx, facts *volumegovernance.Facts, batchID string, archived map[string]struct{}) *Fail {
 	ids := parallelIdentitiesOf(facts, loaded.set)
 	plan, err := codebatch.LoadParallelPlan(root)
 	if err != nil || (plan == nil && strings.HasPrefix(codebatch.ParallelPlanMarker(root), "parallel-")) {
@@ -231,7 +235,7 @@ func refuseConcurrentRevisionBatch(root string, loaded *cognitionRepoCtx, facts 
 	if databaseBatch {
 		return revisionConflict("concurrent_batch")
 	}
-	receipts, err := codebatch.CurrentSingleReceipts(root, ids, batchID)
+	receipts, err := codebatch.CurrentSingleReceipts(root, ids, batchID, archived)
 	if err != nil {
 		return revisionConflict("batch_state_unavailable")
 	}

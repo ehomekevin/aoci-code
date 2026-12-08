@@ -253,8 +253,48 @@ func loadAllEntriesGovernanceReceipts(root string) ([]entriesGovernanceReceipt, 
 	return receipts, nil
 }
 
+const entriesRecoveryHistory = ".aoci/transactions/history"
+
 func archivedAtomicBatchRecoveryPath(root, batchKey string) string {
-	return filepath.Join(root, ".aoci", "transactions", "history", "entries-"+batchKey+".json")
+	return filepath.Join(root, filepath.FromSlash(entriesRecoveryHistory), "entries-"+batchKey+".json")
+}
+
+// archivedRevisionIDs distinguishes completed writes from drafts even after
+// the Code Volume returns to an earlier digest. The index lock must be held.
+func archivedRevisionIDs(root string) (map[string]struct{}, error) {
+	if err := afs.CheckDirInRoot(root, entriesRecoveryHistory); err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(filepath.Join(root, filepath.FromSlash(entriesRecoveryHistory)))
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	archived := make(map[string]struct{})
+	for _, entry := range entries {
+		name, jsonFile := strings.CutSuffix(entry.Name(), ".json")
+		key, entriesReceipt := strings.CutPrefix(name, "entries-")
+		if !jsonFile || !entriesReceipt || !validRecoverySHA256(key) {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return nil, err
+		}
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("entries_recovery_archive_not_regular")
+		}
+		recovery, err := loadArchivedEntriesRecovery(root, key)
+		if err != nil {
+			return nil, err
+		}
+		if recovery.RevisionBaselinePostSHA != "" {
+			archived[recovery.CodeBatchID] = struct{}{}
+		}
+	}
+	return archived, nil
 }
 
 func loadEntriesRecoveryIncludingArchive(root, batchKey string) (*atomicBatchRecovery, error) {
@@ -262,11 +302,15 @@ func loadEntriesRecoveryIncludingArchive(root, batchKey string) (*atomicBatchRec
 	if err == nil || !os.IsNotExist(err) {
 		return recovery, err
 	}
+	return loadArchivedEntriesRecovery(root, batchKey)
+}
+
+func loadArchivedEntriesRecovery(root, batchKey string) (*atomicBatchRecovery, error) {
 	data, readErr := os.ReadFile(archivedAtomicBatchRecoveryPath(root, batchKey))
 	if readErr != nil {
 		return nil, readErr
 	}
-	recovery, err = decodeAtomicBatchRecovery(data, batchKey)
+	recovery, err := decodeAtomicBatchRecovery(data, batchKey)
 	if err == nil {
 		recovery.archived = true
 	}
