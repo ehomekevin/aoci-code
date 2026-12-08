@@ -46,7 +46,7 @@ func parallelIdentities(set *cognition.Set, scopePolicyIdentity string) codebatc
 type codePlanAssessment struct {
 	baselineSHA256  string
 	planMarker      string
-	restore         bool
+	guardAllAssets  bool
 	recoveryPending bool
 }
 
@@ -54,8 +54,8 @@ type codePlanAssessment struct {
 var beforeMaintainIndexLock = func(string) {}
 
 // lockPlanOnLoadedVolume checks the loaded Code Volume and any assessment
-// made before the lock against the state Apply last left. A restore also
-// depends on every formal asset it would overwrite and on Recovery state.
+// made before the lock against the state Apply last left. Issuance and
+// restore checks can additionally bind every formal asset and Recovery state.
 func lockPlanOnLoadedVolume(root string, loaded *cognitionRepoCtx, assessment *codePlanAssessment) (release func(), moved bool, err error) {
 	beforeMaintainIndexLock(root)
 	lock, lockErr := afs.AcquireIndexLock(root)
@@ -63,7 +63,7 @@ func lockPlanOnLoadedVolume(root string, loaded *cognitionRepoCtx, assessment *c
 		return nil, false, lockErr
 	}
 	assets := []*cognition.Asset{loaded.set.Volumes[cognition.ScopeCode]}
-	if assessment != nil && assessment.restore {
+	if assessment != nil && assessment.guardAllAssets {
 		assets = mustVolumeScope(loaded.set).Assets
 	}
 	currentState := true
@@ -84,7 +84,7 @@ func lockPlanOnLoadedVolume(root string, loaded *cognitionRepoCtx, assessment *c
 		currentState = readErr == nil && codebatch.BytesSHA256(current) == assessment.baselineSHA256 &&
 			codebatch.ParallelPlanMarker(root) == assessment.planMarker
 	}
-	if currentState && assessment != nil && assessment.restore {
+	if currentState && assessment != nil && assessment.guardAllAssets {
 		pending, pendingErr := cognitiontxn.Pending(root)
 		currentState = pendingErr == nil && (len(pending) > 0) == assessment.recoveryPending
 	}

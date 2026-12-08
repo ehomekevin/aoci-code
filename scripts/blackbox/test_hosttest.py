@@ -1383,6 +1383,26 @@ class HosttestCollectTests(unittest.TestCase):
 
 
 class HosttestFinalRoundRegressionsTests(unittest.TestCase):
+    def test_repository_copy_omits_kernel_lock_runtime(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            for is_git in (False, True):
+                with self.subTest(is_git=is_git):
+                    source = root / f"src-{is_git}"
+                    dest = root / f"dst-{is_git}"
+                    if is_git:
+                        _init_sample_repo(source)
+                    assets = source / ".aoci"
+                    (assets / "cas-locks").mkdir(parents=True)
+                    (assets / "baseline.json").write_text("{}", encoding="utf-8")
+                    (assets / "lock.mutex").touch()
+                    os.link(assets / "lock.mutex", assets / "lock")
+                    hosttest.copy_git_visible_repo(str(source), str(dest), require_git=is_git)
+                    self.assertEqual((dest / ".aoci" / "baseline.json").read_text(), "{}")
+                    for name in ("lock", "lock.mutex", "cas-locks"):
+                        self.assertFalse((dest / ".aoci" / name).exists(), name)
+
+
     def test_claude_hook_command_tokenization_posix_and_windows(self):
         # M1a: pure-function tests covering POSIX and Windows hook command forms.
         positive_cases = (

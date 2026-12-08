@@ -57,7 +57,7 @@
     "name": "aoci_header"
   },
   {
-    "description": "受管理内容达到最终稳定状态后，领取下一个机器签发的当前完整创作批次。领取待创作批次时status=repair_required且result=authoring_required属正常状态（只有aoci_update_entry返回带findings的repair_required才是写入被拒需修复）。repair_required或stopped必须完整处理；纯只读任务、不稳定中间态或已经aligned时都不要再次调用。刷新待处理时，先由最后一次Apply的terminal_proof证明aligned。新仓或不完整索引必须使用当前Guide，本工具不能替代该流程。Volumes v1普通路径省略scope。大型logical_plan按团队传输预算截成最多max_entries个候选，并报告included、remaining与continuation_required：通过aoci_update_entry提交该完整批次（code_batch_id即code_plan.batch_id），按 Apply 的 next_action 继续。并行波次的 remaining 只计算尚未签发的目标，为 0 时仍可能需要完成兄弟批。Maintain自身从不前移Baseline，format-only也不例外（只有已应用的aoci_update_entry批次会前移），唯一例外：automation.mode=auto下Code已对齐且Database Evidence已接受时，省略scope或scope=all的Maintain会运行Database Cognition Bootstrap，新增Database Volume及其Baseline绑定，并以database_bootstrap报告；调用可能追加本地Ledger审计记录；Maintain不创作Tag或F/R/A/S，不连接数据库，不改变Scope，也不因transport上限缩减覆盖。显式scope=database只读取已保存的Canonical Evidence，不包含任何程序生成的标签或FRAS字段，Database Volume缺失时稳定返回database_volume_absent，且不创建Root、Meta或Database Volume。intent=cognition_optimization仅Volumes v1 Code可用，可选object_refs，返回aligned Entry的绑定审查候选：提交完整替换Entry或原样完整Entry，禁止字段Patch；程序绝不生成语义或S、不压缩Entry文本、不降低C。intent=human_approval配合approval_request，为一项待批变更（暂停的Scope Change预览，或已准备好的onboarding审批）在宿主里弹出对话框请人决定，只记录对方的回答；变更由它返回的命令应用。intent=observe_review配合observe_review，按review_digest确认被挡住的Maintain列出的observe证据，走与scope acknowledge相同的Scope事务。",
+    "description": "受管理内容达到最终稳定状态后，领取下一个机器签发的当前完整创作批次。领取待创作批次时status=repair_required且result=authoring_required属正常状态（只有aoci_update_entry返回带findings的repair_required才是写入被拒需修复）。repair_required或stopped必须完整处理；纯只读任务、不稳定中间态或已经aligned时都不要再次调用。刷新待处理时，先由最后一次Apply的terminal_proof证明aligned。新仓或不完整索引必须使用当前Guide，本工具不能替代该流程。Volumes v1普通路径省略scope。大型logical_plan按团队传输预算截成最多max_entries个候选，并报告included、remaining与continuation_required：通过aoci_update_entry提交该完整批次（code_batch_id即code_plan.batch_id），按 Apply 的 next_action 继续。并行波次的 remaining 只计算尚未签发的目标，为 0 时仍可能需要完成兄弟批。Maintain自身从不前移Baseline，format-only也不例外（只有已应用的aoci_update_entry批次会前移），唯一例外：automation.mode=auto下Code已对齐且Database Evidence已接受时，省略scope或scope=all的Maintain会运行Database Cognition Bootstrap，新增Database Volume及其Baseline绑定，并以database_bootstrap报告；调用可能追加本地Ledger审计记录；Maintain不创作Tag或F/R/A/S，不连接数据库，不改变Scope，也不因transport上限缩减覆盖。显式scope=database只读取已保存的Canonical Evidence，不包含任何程序生成的标签或FRAS字段，Database Volume缺失时稳定返回database_volume_absent，且不创建Root、Meta或Database Volume。intent=cognition_optimization仅Volumes v1 Code可用，可选object_refs，返回aligned Entry的绑定审查候选：提交完整替换Entry或原样完整Entry，禁止字段Patch；程序绝不生成语义或S、不压缩Entry文本、不降低C。intent=targeted_revision配合显式Code object_refs，为存在且源文件与基线一致的条目签发一批描述修订，允许其他普通漂移保留；保留对象身份和Tag。并发Code或Database批次或未决恢复时拒绝。 此意图省略 object_refs 时列出当前修订草稿；提交新 object_refs 时可用旧草稿的 batch_id 明确接替。intent=human_approval配合approval_request，为一项待批变更（暂停的Scope Change预览，或已准备好的onboarding审批）在宿主里弹出对话框请人决定，只记录对方的回答；变更由它返回的命令应用。intent=observe_review配合observe_review，按review_digest确认被挡住的Maintain列出的observe证据，走与scope acknowledge相同的Scope事务。",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -82,7 +82,7 @@
           "type": "object"
         },
         "batch_id": {
-          "description": "交付当前并行计划（code_plan.siblings）里这个 batch_id 的兄弟批作为完整当前批次；仅在并行计划进行中时",
+          "description": "交付指定的并行兄弟批次，或与 targeted_revision 和新 object_refs 同用，明确接替指定的当前修订草稿",
           "pattern": "^[0-9a-f]{64}$",
           "type": "string"
         },
@@ -91,16 +91,17 @@
           "type": "boolean"
         },
         "intent": {
-          "description": "cognition_optimization：对aligned的Volumes v1 Code Entry做绑定审查；human_approval：在宿主对话框里请人批准approval_request指定的待批变更；observe_review：确认被挡住的Maintain列出的observe证据；普通Maintain省略",
+          "description": "cognition_optimization：对aligned的Volumes v1 Code Entry做绑定审查；targeted_revision：修订显式指定且源文件与基线一致的Code条目的描述；human_approval：在宿主对话框里请人批准approval_request指定的待批变更；observe_review：确认被挡住的Maintain列出的observe证据；普通Maintain省略",
           "enum": [
             "cognition_optimization",
+            "targeted_revision",
             "human_approval",
             "observe_review"
           ],
           "type": "string"
         },
         "object_refs": {
-          "description": "限制cognition_optimization候选的code:\u003c仓库相对路径\u003e引用；只能与该intent同用",
+          "description": "cognition_optimization 或 targeted_revision 的 code:\u003cpath\u003e 对象引用；省略可用 targeted_revision 查看当前草稿",
           "items": {
             "pattern": "^code:.+",
             "type": "string"
@@ -472,7 +473,7 @@
     "name": "aoci_search"
   },
   {
-    "description": "通过原子CAS、Baseline/Binding、Ledger与Recovery管线正式写入机器签发的当前完整模型创作Entry批次。entries必须是无参数aoci_maintain返回的当前批次完整候选集合，每项给出path（Database项给出object_ref）与new_entry，code_batch_id等于code_plan.batch_id（绝不是authoring_batch.batch_identity）；candidate_id与source_sha256可以省略，由服务端按签发的批次取得，抄写的值必须与之一致；Database候选保留顶层batch_id，不得把Evidence哈希复制到source_sha256。max_entries只限制单次请求而非计划：按 Apply 的 next_action 继续。并行波次的 remaining 只计算尚未签发的目标，为 0 时仍可能有兄弟批待提交。aoci_maintain在orphan_remove_candidates里列出的Code孤儿条目，用removals在同一批次里删除（路径照列表写），没有要创作的条目时可单独提交；不是孤儿的removal会作为repair_required的Finding返回，不写任何东西。aoci_maintain随批次列出observe_review时，在这里用observe_review {review_digest, reviewed_by}确认：先记录复核，再写入条目；当前清单已没有的digest回答repair_required（observe_review_stale）并附observe_review_current，不写任何东西。R是模型创作的语义，机器绝不拿它与其他Entry核对，放心创作。可修拒绝一次返回每条候选的全部确定性Finding（形式、长度、词典与字段token预算，repair_required），含candidate_index、canonical_object_identity、rule_code与safe_repair_action：只修retry_scope并重提同一完整批次。证据不足时不要猜写，也不得提交批次的子集。",
+    "description": "通过原子CAS、Baseline/Binding、Ledger与Recovery管线正式写入机器签发的当前完整模型创作Entry批次。entries必须是aoci_maintain返回的当前批次完整候选集合（普通维护省略参数，定向描述修订使用targeted_revision），每项给出path（Database项给出object_ref）与new_entry，code_batch_id等于code_plan.batch_id（绝不是authoring_batch.batch_identity）；candidate_id与source_sha256可以省略，由服务端按签发的批次取得，抄写的值必须与之一致；Database候选保留顶层batch_id，不得把Evidence哈希复制到source_sha256。max_entries只限制单次请求而非计划：按 Apply 的 next_action 继续。并行波次的 remaining 只计算尚未签发的目标，为 0 时仍可能有兄弟批待提交。aoci_maintain在orphan_remove_candidates里列出的Code孤儿条目，用removals在同一批次里删除（路径照列表写），没有要创作的条目时可单独提交；不是孤儿的removal会作为repair_required的Finding返回，不写任何东西。aoci_maintain随批次列出observe_review时，在这里用observe_review {review_digest, reviewed_by}确认：先记录复核，再写入条目；当前清单已没有的digest回答repair_required（observe_review_stale）并附observe_review_current，不写任何东西。R是模型创作的语义，机器绝不拿它与其他Entry核对，放心创作。可修拒绝一次返回每条候选的全部确定性Finding（形式、长度、词典与字段token预算，repair_required），含candidate_index、canonical_object_identity、rule_code与safe_repair_action：只修retry_scope并重提同一完整批次。证据不足时不要猜写，也不得提交批次的子集。",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {

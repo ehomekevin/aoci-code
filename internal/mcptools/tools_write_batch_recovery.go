@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -24,17 +25,20 @@ import (
 )
 
 type atomicBatchRecovery struct {
-	Version          int                                  `json:"version"`
-	BatchKey         string                               `json:"batch_key"`
-	PreIndexSHA256   string                               `json:"pre_index_sha256"`
-	PostIndexSHA256  string                               `json:"post_index_sha256"`
-	BaselinePreState string                               `json:"baseline_pre_state,omitempty"`
-	BaselinePreSHA   string                               `json:"baseline_pre_sha256,omitempty"`
-	Assets           []atomicBatchRecoveryAsset           `json:"assets,omitempty"`
-	Guards           []atomicBatchRecoveryGuard           `json:"guards,omitempty"`
-	CodeBatchID      string                               `json:"code_batch_id,omitempty"`
-	DatabaseBatchID  string                               `json:"database_batch_id,omitempty"`
-	DatabaseBindings []atomicBatchRecoveryDatabaseBinding `json:"database_bindings,omitempty"`
+	archived                bool                                 // Runtime provenance, never serialized.
+	archivedTwin            bool                                 // Archive published before the active copy was removed.
+	Version                 int                                  `json:"version"`
+	BatchKey                string                               `json:"batch_key"`
+	PreIndexSHA256          string                               `json:"pre_index_sha256"`
+	PostIndexSHA256         string                               `json:"post_index_sha256"`
+	BaselinePreState        string                               `json:"baseline_pre_state,omitempty"`
+	BaselinePreSHA          string                               `json:"baseline_pre_sha256,omitempty"`
+	RevisionBaselinePostSHA string                               `json:"revision_baseline_post_sha256,omitempty"`
+	Assets                  []atomicBatchRecoveryAsset           `json:"assets,omitempty"`
+	Guards                  []atomicBatchRecoveryGuard           `json:"guards,omitempty"`
+	CodeBatchID             string                               `json:"code_batch_id,omitempty"`
+	DatabaseBatchID         string                               `json:"database_batch_id,omitempty"`
+	DatabaseBindings        []atomicBatchRecoveryDatabaseBinding `json:"database_bindings,omitempty"`
 }
 
 type atomicBatchRecoveryAsset struct {
@@ -215,6 +219,11 @@ func decodeAtomicBatchRecovery(data []byte, batchKey string) (*atomicBatchRecove
 	if recovery.BatchKey != batchKey || !validRecoverySHA256(recovery.PreIndexSHA256) || !validRecoverySHA256(recovery.PostIndexSHA256) {
 		return nil, fmt.Errorf("entries_batch_recovery_receipt_invalid")
 	}
+	if recovery.RevisionBaselinePostSHA != "" && (recovery.Version != 4 || recovery.BaselinePreState != "present" ||
+		!validRecoverySHA256(recovery.RevisionBaselinePostSHA) || recovery.CodeBatchID == "" ||
+		recovery.DatabaseBatchID != "" || len(recovery.Assets) != 1 || recovery.Assets[0].VolumeID != cognition.ScopeCode) {
+		return nil, fmt.Errorf("targeted_revision_recovery_invalid")
+	}
 	if recovery.Version == 1 {
 		if len(recovery.Assets) != 0 || recovery.CodeBatchID != "" || recovery.DatabaseBatchID != "" || len(recovery.DatabaseBindings) != 0 {
 			return nil, fmt.Errorf("entries_batch_recovery_receipt_invalid")
@@ -377,6 +386,22 @@ func CompleteUpdateEntriesAtomicRecovery(root string, items []AtomicUpdateItem) 
 	}
 	batchKey := atomicBatchKey(normalized)
 	if recovery, err := loadAtomicBatchRecovery(root, batchKey); err == nil && (recovery.Version == 2 || recovery.Version == 3 || recovery.Version == 4) {
+		if recovery.RevisionBaselinePostSHA != "" {
+			lock, lockErr := afs.AcquireIndexLock(root)
+			if lockErr != nil {
+				return lockErr
+			}
+			defer lock.Release()
+			recovery, err = loadAtomicBatchRecovery(root, batchKey)
+			if err != nil {
+				return err
+			}
+			// Completion may archive only the terminal pair.
+			recovery.archived = true
+			if fail := validateRevisionRecoveryPair(root, recovery); fail != nil {
+				return errors.New(fail.Msg)
+			}
+		}
 		_, _, archiveErr := archiveAtomicBatchRecoveryByKey(root, batchKey)
 		return archiveErr
 	}
@@ -390,7 +415,12 @@ func CompleteUpdateEntriesAtomicRecovery(root string, items []AtomicUpdateItem) 
 // a proven preimage or postimage; otherwise the caller must Resume or hard
 // block according to the existing recovery policy.
 func RollbackUpdateEntriesAtomicRecovery(root string, items []AtomicUpdateItem) error {
-	plan, fail := planUpdateEntriesAtomic(root, items, false)
+	lock, err := afs.AcquireIndexLock(root)
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
+	plan, fail := planUpdateEntriesAtomicWithBatchesLocked(root, items, explicitVolumeBatchIDs{})
 	if fail != nil {
 		return fmt.Errorf("entries_rollback_plan_failed[%s]: %s", fail.Code, fail.Msg)
 	}
@@ -398,11 +428,9 @@ func RollbackUpdateEntriesAtomicRecovery(root string, items []AtomicUpdateItem) 
 		return fmt.Errorf("entries_rollback_recovery_unavailable")
 	}
 	recovery := plan.volumePlan.recovery
-	lock, err := afs.AcquireIndexLock(root)
-	if err != nil {
-		return err
+	if recovery.archived {
+		return fmt.Errorf("entries_rollback_recovery_unavailable")
 	}
-	defer lock.Release()
 	if guardID := recoveryGuardMismatch(root, recovery); guardID != "" {
 		return fmt.Errorf("entries_rollback_guard_changed: %s", guardID)
 	}

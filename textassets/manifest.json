@@ -18,6 +18,7 @@
         "aoci_overview",
         "aoci_header",
         "aoci_maintain",
+        "targeted_revision",
         "aoci_update_entry",
         "aoci_report",
         "runtime_repository_root",

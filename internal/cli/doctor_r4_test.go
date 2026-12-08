@@ -12,7 +12,6 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/aoci-spec/aoci-code/internal/baseline"
 	"github.com/aoci-spec/aoci-code/internal/cognition"
@@ -305,7 +304,7 @@ func TestDoctorTrackDSurvivorsN38N40N41N45AndShouldFixes(t *testing.T) {
 // Kills N23, N24, N25: real CLI update-entry and remove-entry hitting a lock timeout
 // carry RawLockErr from mcptools and print the CLI retry hint (never telling a CLI user
 // to call MCP aoci_maintain).
-func TestCLIUpdateAndRemoveEntryLockTimeoutUseCLIRetryHint(t *testing.T) {
+func TestCLIUpdateAndRemoveEntryRejectUnsafeLock(t *testing.T) {
 	previousLocale := textassets.ActiveLocale()
 	t.Cleanup(func() { textassets.SetActiveLocale(previousLocale) })
 
@@ -344,13 +343,12 @@ func TestCLIUpdateAndRemoveEntryLockTimeoutUseCLIRetryHint(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Plant a stale directory lock so AcquireIndexLock fails immediately (<5ms) with StaleDirNoCAS.
+	// Replace the anchor with an incompatible legacy directory.
 	lockDir := filepath.Join(root, ".aoci", "lock")
-	if err := os.MkdirAll(lockDir, 0o700); err != nil {
+	if err := os.Remove(lockDir); err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
-	old := time.Now().Add(-2 * time.Minute)
-	if err := os.Chtimes(lockDir, old, old); err != nil {
+	if err := os.MkdirAll(lockDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 
@@ -368,13 +366,13 @@ func TestCLIUpdateAndRemoveEntryLockTimeoutUseCLIRetryHint(t *testing.T) {
 	}, &out, &errs)
 	combinedUpdate := out.String() + errs.String()
 	if code == ExitOK {
-		t.Fatalf("update-entry must fail under held stale dir lock")
+		t.Fatalf("update-entry must fail with an unsafe lock path")
 	}
-	if !strings.Contains(combinedUpdate, "retrying this command") || strings.Contains(combinedUpdate, "aoci_maintain") {
-		t.Fatalf("N23/N24: CLI update-entry lock timeout must use CLI hint ('retrying this command') and never mention aoci_maintain:\n%s", combinedUpdate)
+	if !strings.Contains(combinedUpdate, "lock_identity_unsafe") || strings.Contains(combinedUpdate, "aoci_maintain") {
+		t.Fatalf("N23/N24: CLI update-entry unsafe lock must name its failure ('lock_identity_unsafe') and never mention aoci_maintain:\n%s", combinedUpdate)
 	}
 
-	// N23 + N25: delete main.go so it is a real orphan, then remove-entry under held lock uses CLI hint ("retrying this command"), never aoci_maintain.
+	// N23 + N25: delete main.go so it is a real orphan, then remove-entry rejects an incompatible lock without suggesting a retry.
 	if err := os.Remove(srcPath); err != nil {
 		t.Fatal(err)
 	}
@@ -383,9 +381,9 @@ func TestCLIUpdateAndRemoveEntryLockTimeoutUseCLIRetryHint(t *testing.T) {
 	code = executeCLI([]string{"--repo", root, "remove-entry", "--path", "main.go"}, &out, &errs)
 	combinedRemove := out.String() + errs.String()
 	if code == ExitOK {
-		t.Fatalf("remove-entry must fail under held stale dir lock")
+		t.Fatalf("remove-entry must fail with an unsafe lock path")
 	}
-	if !strings.Contains(combinedRemove, "retrying this command") || strings.Contains(combinedRemove, "aoci_maintain") {
-		t.Fatalf("N23/N25: CLI remove-entry lock timeout must use CLI hint ('retrying this command') and never mention aoci_maintain:\n%s", combinedRemove)
+	if !strings.Contains(combinedRemove, "lock_identity_unsafe") || strings.Contains(combinedRemove, "aoci_maintain") {
+		t.Fatalf("N23/N25: CLI remove-entry unsafe lock must name its failure ('lock_identity_unsafe') and never mention aoci_maintain:\n%s", combinedRemove)
 	}
 }

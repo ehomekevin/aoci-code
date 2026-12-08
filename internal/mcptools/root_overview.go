@@ -222,10 +222,7 @@ func applyRootOverview(root, source string, in rootOverviewIn) (written *rootOve
 	}
 	lock, err := afs.AcquireIndexLock(root)
 	if err != nil {
-		if errors.Is(err, afs.ErrLockTimeout) {
-			return nil, recovered, lockTimeoutFail(err)
-		}
-		return nil, recovered, &Fail{Code: errWriteConflict, Msg: "root_overview_lock_failed"}
+		return nil, recovered, maintainLockFailure(err)
 	}
 	defer lock.Release()
 	if recovered, fail = completeRootOverviewLocked(root, source, true); fail != nil {
@@ -372,10 +369,7 @@ func completeRootOverviewRecovery(root, source string) (rootOverviewProgress, *F
 	}
 	lock, err := afs.AcquireIndexLock(root)
 	if err != nil {
-		if errors.Is(err, afs.ErrLockTimeout) {
-			return rootOverviewProgress{}, lockTimeoutFail(err)
-		}
-		return rootOverviewProgress{}, &Fail{Code: errWriteConflict, Msg: "root_overview_lock_failed"}
+		return rootOverviewProgress{}, maintainLockFailure(err)
 	}
 	defer lock.Release()
 	return completeRootOverviewLocked(root, source, true)

@@ -29,12 +29,14 @@ type maintainIn struct {
 	// IncludeInstructions asks for the complete authoring contract on this
 	// response even when this process already sent it (maintain_contract.go).
 	IncludeInstructions bool `json:"include_instructions,omitempty"`
-	// BatchID asks for one issued sibling of the current parallel plan as the
-	// complete current batch (L4); only while a parallel plan is outstanding.
+	// BatchID delivers a parallel sibling or explicitly replaces a revision draft.
 	BatchID string `json:"batch_id,omitempty"`
 }
 
-const maintainIntentCognitionOptimization = "cognition_optimization"
+const (
+	maintainIntentCognitionOptimization = "cognition_optimization"
+	maintainIntentTargetedRevision      = "targeted_revision"
+)
 
 type databaseMaintainResult struct {
 	Version                 int                              `json:"version"`
@@ -141,6 +143,9 @@ func maintainInput(root, mcpServiceVersion string, input maintainIn, refreshSess
 	}
 	if input.ObserveReview != nil {
 		return failResult(&Fail{Code: errBadArgs, Msg: "maintain_observe_review_requires_observe_review_intent"})
+	}
+	if input.Intent == maintainIntentTargetedRevision {
+		return handleTargetedRevisionMaintain(root, mcpServiceVersion, input, refreshSession)
 	}
 	// A Root overview write cut short is rolled forward here, so it never
 	// stands in the way as a pending receipt.
@@ -312,6 +317,10 @@ func handleDatabaseMaintain(root, mcpServiceVersion, requestedScope string) *mcp
 }
 
 func handleDatabaseMaintainWithSession(root, mcpServiceVersion, requestedScope string, refreshSession *cognitionRefreshSession) *mcp.CallToolResult {
+	return handleDatabaseMaintainAttempt(root, mcpServiceVersion, requestedScope, refreshSession, false)
+}
+
+func handleDatabaseMaintainAttempt(root, mcpServiceVersion, requestedScope string, refreshSession *cognitionRefreshSession, issueLocked bool) *mcp.CallToolResult {
 	start := time.Now()
 	loaded, fail := loadCognitionCtx(root)
 	if fail != nil {
@@ -366,6 +375,19 @@ func handleDatabaseMaintainWithSession(root, mcpServiceVersion, requestedScope s
 		result.Findings = append(result.Findings, "code_siblings_outstanding")
 		result.NextAction = machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch
 	default:
+		if !issueLocked {
+			lock, lockErr := afs.AcquireIndexLock(root)
+			if lockErr != nil {
+				return failResult(maintainLockFailure(lockErr))
+			}
+			defer lock.Release()
+			return handleDatabaseMaintainAttempt(root, mcpServiceVersion, requestedScope, refreshSession, true)
+		}
+		pending, pendingErr := cognitiontxn.Pending(root)
+		if pendingErr != nil || len(pending) > 0 {
+			return failResult(&Fail{Code: errWriteConflict, Msg: "database_candidate_batch_recovery_pending",
+				Hint: writeMessage("entry.batch.hint.close_pending")})
+		}
 		assembled, contractErr := buildAuthoringContract(loaded.cfg, loaded.set.Meta.Raw, []string{cognition.ScopeDatabase})
 		if contractErr != nil {
 			return failResult(&Fail{Code: errInternal, Msg: "database_authoring_contract_invalid"})

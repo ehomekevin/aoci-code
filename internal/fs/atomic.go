@@ -148,8 +148,7 @@ var removeAtomicCASStagingFile = os.Remove
 var beforeAtomicCASExchange = func(string) {}
 
 // atomicCASLockTimeout lets package tests exercise real CAS lock timeouts
-// without waiting for DefaultLockTimeout; DefaultLockTimeout and lock reclaim
-// rules are unchanged.
+// without waiting for DefaultLockTimeout.
 var atomicCASLockTimeout = DefaultLockTimeout
 
 // afterAtomicCASIntent runs between the intent write and the swap write; tests
@@ -274,7 +273,7 @@ func AtomicCreateCASMode(targetPath string, data []byte, mode os.FileMode) error
 	if err := validateAtomicCreateTarget(absTarget); err != nil {
 		return err
 	}
-	lock, err := acquireLockWith(atomicCASLockPath(absTarget), DefaultLockTimeout, 0)
+	lock, err := acquireAtomicCASLock(absTarget, DefaultLockTimeout)
 	if err != nil {
 		return fmt.Errorf("获取原子创建互斥锁失败: %w", err)
 	}
@@ -348,7 +347,7 @@ func AtomicMoveCAS(sourcePath, recoveryPath, expectedSHA256 string) error {
 		}
 		return fmt.Errorf("%w: recovery target exists", ErrAtomicCreateConflict)
 	}
-	lock, err := acquireLockWith(atomicCASLockPath(absSource), DefaultLockTimeout, 0)
+	lock, err := acquireAtomicCASLock(absSource, DefaultLockTimeout)
 	if err != nil {
 		return err
 	}
@@ -433,8 +432,7 @@ func AtomicWriteCAS(targetPath string, data []byte, expectedSHA256 string) error
 	if err != nil {
 		return &atomicCASOperationError{"resolve_target", fmt.Errorf("解析CAS目标路径失败: %w", err)}
 	}
-	lockPath := atomicCASLockPath(absTarget)
-	lock, err := acquireLockWith(lockPath, atomicCASLockTimeout, 0)
+	lock, err := acquireAtomicCASLock(absTarget, atomicCASLockTimeout)
 	if err != nil {
 		return &atomicCASOperationError{"acquire_lock", fmt.Errorf("获取CAS互斥锁失败: %w", err)}
 	}
@@ -524,7 +522,7 @@ func RecoverAtomicWriteCAS(targetPath string) error {
 	if err != nil {
 		return err
 	}
-	lock, err := acquireLockWith(atomicCASLockPath(absTarget), DefaultLockTimeout, 0)
+	lock, err := acquireAtomicCASLock(absTarget, DefaultLockTimeout)
 	if err != nil {
 		return fmt.Errorf("获取CAS互斥锁失败: %w", err)
 	}
@@ -552,7 +550,7 @@ func SettlePendingAtomicWriteCASDeleteOnly(targetPath string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	lock, err := acquireLockWith(atomicCASLockPath(absTarget), DefaultLockTimeout, 0)
+	lock, err := acquireAtomicCASLock(absTarget, DefaultLockTimeout)
 	if err != nil {
 		return 0, fmt.Errorf("获取CAS互斥锁失败: %w", err)
 	}
@@ -801,22 +799,47 @@ func InspectAtomicWriteCASDetailWithoutContentChange(targetPath string) (reason 
 	return AtomicCASSettleOK, true, nil
 }
 
-func atomicCASLockPath(targetPath string) string {
-	digest := sha256.Sum256([]byte(targetPath))
-	return filepath.Join(atomicCASLockDir(), hex.EncodeToString(digest[:])+".lock")
-}
-
-// atomicCASLockDir is the shared temporary lock directory while it belongs to
-// this user. Another user's directory there (a multi-user host, audit G1-06)
-// cannot take this user's lock files, so this user gets its own; keeping the
-// shared name otherwise keeps every binary of one user on the same locks.
-func atomicCASLockDir() string {
-	shared := filepath.Join(os.TempDir(), "aoci-cas-locks")
-	info, err := os.Lstat(shared)
-	if err != nil || (info.IsDir() && ownedByCurrentUser(info)) {
-		return shared
+func acquireAtomicCASLock(targetPath string, timeout time.Duration) (*Lock, error) {
+	parent, err := filepath.EvalSymlinks(filepath.Dir(targetPath))
+	if err != nil {
+		return nil, err
 	}
-	return shared + "-" + currentUserTag()
+	targetPath = filepath.Join(parent, filepath.Base(targetPath))
+	const namespace = ".aoci/cas-locks"
+	if strings.Contains("/"+strings.ToLower(filepath.ToSlash(targetPath))+"/", "/"+namespace+"/") {
+		return nil, unsafeLockPath(targetPath)
+	}
+	key := filepath.Base(targetPath)
+	// Transaction staging parents are removed during normal cleanup.
+	for dir := parent; dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+		if strings.EqualFold(filepath.Base(dir), ".aoci") {
+			parent = filepath.Dir(dir)
+		}
+	}
+	if parent != filepath.Dir(targetPath) {
+		relative, err := filepath.Rel(parent, targetPath)
+		if err != nil {
+			return nil, err
+		}
+		key = strings.ReplaceAll(filepath.ToSlash(relative), "/", "/sub/")
+	}
+	dir, err := EnsureDirInRoot(parent, namespace+"/"+key, 0755)
+	if err != nil {
+		return nil, err
+	}
+	lock, err := acquireLockWith(filepath.Join(dir, "lock"), timeout)
+	if err != nil {
+		return nil, err
+	}
+	ignore := filepath.Join(parent, filepath.FromSlash(namespace), ".gitignore")
+	if _, err = os.Lstat(ignore); os.IsNotExist(err) {
+		err = AtomicWrite(ignore, []byte("*\n"))
+	}
+	if err != nil {
+		_ = lock.Release()
+		return nil, err
+	}
+	return lock, nil
 }
 
 func atomicFileSHA256(path string) (string, error) {

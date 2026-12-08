@@ -664,9 +664,8 @@ func TestMixedParallelSiblingAndDatabaseBatchPreservesBaseBehavior(t *testing.T)
 // preserving ordinary handler evaluation.
 func TestLockTimeoutDoesNotSetLockedAssessed(t *testing.T) {
 	fail := lockTimeoutFail(&afs.LockTimeoutError{
-		Timeout:   10 * time.Second,
-		LockPath:  "/repo/.aoci/lock",
-		HolderPID: 12345,
+		Timeout:  10 * time.Second,
+		LockPath: "/repo/.aoci/lock",
 	})
 	if fail.Code != errWriteConflict || fail.ConflictKind != writeConflictLockTimeout {
 		t.Fatalf("expected writeConflictLockTimeout, got %#v", fail)

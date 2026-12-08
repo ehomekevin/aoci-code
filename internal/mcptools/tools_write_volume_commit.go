@@ -59,19 +59,21 @@ type cognitionVolumeWriteTarget struct {
 }
 
 type cognitionVolumeBatchPlan struct {
-	issuedCodeBatchID   string // Binds recovery even when every Code candidate was deferred.
-	targets             []cognitionVolumeWriteTarget
-	unchangedGuards     []atomicBatchRecoveryGuard
-	volumePaths         []string
-	removedCodePaths    []string
-	sourceFingerprints  map[string]baseline.Fingerprint
-	recovery            *atomicBatchRecovery
-	allPost             bool
-	formalWritesStarted bool
-	databaseBindings    []baseline.DatabaseCognitionBinding
-	databaseReceipt     *dbcognition.Receipt
-	codeReceipt         *codebatch.Receipt
-	lockedReplayProven  bool
+	issuedCodeBatchID       string // Binds recovery even when every Code candidate was deferred.
+	targets                 []cognitionVolumeWriteTarget
+	unchangedGuards         []atomicBatchRecoveryGuard
+	volumePaths             []string
+	removedCodePaths        []string
+	sourceFingerprints      map[string]baseline.Fingerprint
+	recovery                *atomicBatchRecovery
+	allPost                 bool
+	formalWritesStarted     bool
+	databaseBindings        []baseline.DatabaseCognitionBinding
+	databaseReceipt         *dbcognition.Receipt
+	codeReceipt             *codebatch.Receipt
+	lockedReplayProven      bool
+	revisionBaseline        *revisionBaselineWrite
+	revisionNoOpBaselineSHA string
 }
 
 func planCognitionVolumeUpdates(
@@ -139,6 +141,11 @@ func planCognitionVolumeUpdatesMode(
 		batchKey, recovery, recoveryErr = resolveBatchRecovery(root, loaded.set, ordered)
 		if recoveryErr != nil && !os.IsNotExist(recoveryErr) {
 			return nil, &Fail{Code: errInternal, Msg: mcpMessage("entries.recovery_receipt.invalid", localeSafeWriteDetail(recoveryErr.Error()))}
+		}
+		if recovery != nil && recovery.RevisionBaselinePostSHA != "" {
+			if fail := validateRevisionRecoveryPair(root, recovery); fail != nil {
+				return nil, fail
+			}
 		}
 	}
 	var databaseReceipt *dbcognition.Receipt
@@ -214,6 +221,34 @@ func planCognitionVolumeUpdatesMode(
 			}
 			if isParallelSibling && underLock && !allowPostimage {
 				lockedReplayProven = true
+			}
+			if receipt.IsRevision() {
+				if databaseBatchID != "" || len(submissions) != len(normalized) || explicit.ApplyValid || explicit.ObserveReview {
+					return nil, &Fail{Code: errBadArgs, Msg: "targeted_revision_requires_exclusive_complete_batch"}
+				}
+				if completion := receipt.CompletedNoOp; completion != nil &&
+					(completion.SubmissionSHA256 != batchKey || completion.BaselineSHA256 != facts.BaselineSHA256 || recovery != nil) {
+					return nil, revisionConflict("completed_no_op_replay_mismatch")
+				}
+				if recovery == nil {
+					if fail := validateRevisionRepository(loaded, facts); fail != nil {
+						return nil, fail
+					}
+					if underLock && receipt.CompletedNoOp == nil {
+						archived, err := archivedRevisionIDs(root)
+						if err != nil {
+							return nil, revisionBatchStateUnavailable(err)
+						}
+						// A changed payload can miss the exact archive key, but
+						// cannot turn the published batch back into a draft.
+						if _, completed := archived[receipt.BatchID]; completed {
+							return nil, revisionConflict("archived_postimage_required")
+						}
+						if fail := refuseConcurrentRevisionBatch(root, loaded, facts, receipt.BatchID, "", archived); fail != nil {
+							return nil, fail
+						}
+					}
+				}
 			}
 			codeReceipt = &receipt
 		}
@@ -463,6 +498,11 @@ func projectValidatedBatch(root string, loaded *cognitionRepoCtx, ordered []norm
 		if item.rel != "" {
 			fingerprint, err := baseline.HashFile(filepath.Join(root, filepath.FromSlash(item.rel)))
 			if err != nil || (fingerprint.SHA256 != item.sourceSHA256 && !(dryRun && item.sourceSHA256 == "")) {
+				if recovery != nil && !recovery.archived && recovery.RevisionBaselinePostSHA != "" && codeRecoveryPostimage(root, recovery) {
+					fail := revisionConflict("source_moved: code:" + item.rel)
+					fail.ConflictKind = writeConflictRevisionSourceRecovery
+					return nil, fail
+				}
 				return nil, &Fail{Code: errWriteConflict, Msg: writeMessage("entry.volume.source_conflict", "code:"+item.rel), Hint: writeMessage("entry.batch.hint.refresh_binding"), ConflictKind: writeConflictPlanStale}
 			}
 			sourceFingerprints[item.rel] = fingerprint
@@ -556,6 +596,11 @@ func projectValidatedBatch(root string, loaded *cognitionRepoCtx, ordered []norm
 				Hint: writeMessage("entry.volume.hint.regenerate_candidate")}
 		}
 	}
+	if codeReceipt != nil && codeReceipt.IsRevision() {
+		if fail := validateRevisionProjection(root, loaded, facts, projectedSet, *codeReceipt, recovery != nil); fail != nil {
+			return nil, fail
+		}
+	}
 	projectedBudget := volumegovernance.AssessProjectedBudget(loaded.cfg, projectedSet)
 	if projectedBudget.Mode == machinecontract.BudgetModeEnforce && len(projectedBudget.Violations) != 0 {
 		// A per-entry field over its band is a candidate-repairable problem and must come back as a structured Finding; the historical
@@ -641,6 +686,19 @@ func projectValidatedBatch(root string, loaded *cognitionRepoCtx, ordered []norm
 		allPost = false
 	}
 
+	var revisionBaseline *revisionBaselineWrite
+	var revisionNoOpBaselineSHA string
+	if codeReceipt != nil && codeReceipt.IsRevision() {
+		if len(targets) == 0 {
+			revisionNoOpBaselineSHA = facts.BaselineSHA256
+		} else {
+			var fail *Fail
+			revisionBaseline, fail = planRevisionBaseline(root, facts.BaselineSHA256, targets[0], recovery)
+			if fail != nil {
+				return nil, fail
+			}
+		}
+	}
 	paths := loaded.paths
 	primary := participants[0]
 	paths.IndexPath = filepath.Join(root, filepath.FromSlash(primary.Path))
@@ -695,7 +753,7 @@ func projectValidatedBatch(root string, loaded *cognitionRepoCtx, ordered []norm
 		outcomes: outcomes, rels: rels, normalizedItems: ordered, rc: rc,
 		indexHash: preIdentity, finalText: postIdentity, changeEnvelope: envelope,
 		volumePlan: &cognitionVolumeBatchPlan{targets: targets, unchangedGuards: unchangedGuards, volumePaths: volumePaths, removedCodePaths: removedCodePaths, sourceFingerprints: sourceFingerprints,
-			recovery: recovery, allPost: allPost, databaseBindings: databaseBindings, databaseReceipt: databaseReceipt, codeReceipt: codeReceipt, lockedReplayProven: lockedReplayProven},
+			recovery: recovery, allPost: allPost, databaseBindings: databaseBindings, databaseReceipt: databaseReceipt, codeReceipt: codeReceipt, lockedReplayProven: lockedReplayProven, revisionBaseline: revisionBaseline, revisionNoOpBaselineSHA: revisionNoOpBaselineSHA},
 		batchKey: batchKey, start: start,
 	}, nil
 }
@@ -1468,6 +1526,9 @@ func cognitionVolumeTransitionIdentity(targets []cognitionVolumeWriteTarget, pos
 func commitCognitionVolumeBatchLocked(root, source string, plan *atomicBatchPlan, retainRecovery bool) (string, bool, *Fail) {
 	beforeVolumeBatchCommitLocked(root)
 	volumePlan := plan.volumePlan
+	if fail := validateRevisionRecoveryPair(root, volumePlan.recovery); fail != nil {
+		return "", false, fail
+	}
 	if fail := rejectFreshBatchOverPendingWrite(root, plan); fail != nil {
 		return "", false, fail
 	}
@@ -1507,6 +1568,12 @@ func commitCognitionVolumeBatchLocked(root, source string, plan *atomicBatchPlan
 		}
 		recovery := atomicBatchRecovery{Version: 4, BatchKey: plan.batchKey, PreIndexSHA256: plan.indexHash, PostIndexSHA256: plan.finalText,
 			BaselinePreState: baselineStateName, BaselinePreSHA: baselineSHA}
+		if revision := volumePlan.revisionBaseline; revision != nil {
+			if baselineSHA != revision.preSHA {
+				return "", false, revisionConflict("baseline_preimage_changed")
+			}
+			recovery.RevisionBaselinePostSHA = revision.postSHA
+		}
 		for _, target := range volumePlan.targets {
 			preimage, readErr := os.ReadFile(filepath.Join(root, filepath.FromSlash(target.Path)))
 			if readErr != nil || governanceBytesSHA256(preimage) != target.PreSHA {
@@ -1831,6 +1898,9 @@ func advanceCognitionVolumeBaseline(root string, state *baseline.Baseline, plan 
 	if guardID, _ := externalGuardMismatch(root, plan.changeEnvelope); guardID != "" {
 		return false, false, writeMessage("entry.volume.guard_changed_after_write", guardID)
 	}
+	if revision := plan.volumePlan.revisionBaseline; revision != nil {
+		return advanceRevisionBaseline(root, plan.volumePlan, revision)
+	}
 	for rel, fingerprint := range plan.volumePlan.sourceFingerprints {
 		current, err := baseline.HashFile(filepath.Join(root, filepath.FromSlash(rel)))
 		if err != nil || current.SHA256 != fingerprint.SHA256 {
@@ -1934,6 +2004,9 @@ func reconcileCognitionVolumeBatch(root, source string, plan *atomicBatchPlan, r
 }
 
 func reconcileCognitionVolumeBatchLocked(root, source string, plan *atomicBatchPlan, retainRecovery bool) (string, bool, *Fail) {
+	if fail := validateRevisionRecoveryPair(root, plan.volumePlan.recovery); fail != nil {
+		return "", false, fail
+	}
 	if fail := rejectFreshBatchOverPendingWrite(root, plan); fail != nil {
 		return "", false, fail
 	}

@@ -666,6 +666,12 @@ def _git_deleted_relpaths(src_dir, timeout=DEFAULT_COMMAND_TIMEOUT_SECONDS):
     return deleted
 
 
+def _skip_aoci_lock_runtime(directory, names):
+    if os.path.basename(directory).casefold() == ".aoci":
+        return {"lock", "lock.mutex", "cas-locks"}.intersection(names)
+    return ()
+
+
 def copy_git_visible_repo(src_dir, dst_dir, timeout=DEFAULT_COMMAND_TIMEOUT_SECONDS, require_git=True, runner=default_command_runner):
     """Copy a repository as `.git` (without `.git/worktrees`) + git-visible files + `.aoci/`.
 
@@ -685,7 +691,7 @@ def copy_git_visible_repo(src_dir, dst_dir, timeout=DEFAULT_COMMAND_TIMEOUT_SECO
     if not has_dot_git:
         if require_git:
             raise ValueError(f"standalone git repository required (missing .git): {src_dir}")
-        shutil.copytree(src_dir, dst_dir, symlinks=True)
+        shutil.copytree(src_dir, dst_dir, symlinks=True, ignore=_skip_aoci_lock_runtime)
         warnings = []
         for dirpath, dirnames, filenames in os.walk(src_dir, followlinks=False):
             rel_dir = os.path.relpath(dirpath, src_dir)
@@ -745,7 +751,7 @@ def copy_git_visible_repo(src_dir, dst_dir, timeout=DEFAULT_COMMAND_TIMEOUT_SECO
     if os.path.islink(src_aoci):
         raise ValueError(f"refusing to copy symlinked .aoci directory: {src_aoci}")
     if os.path.isdir(src_aoci):
-        shutil.copytree(src_aoci, os.path.join(dst_dir, ".aoci"), symlinks=True)
+        shutil.copytree(src_aoci, os.path.join(dst_dir, ".aoci"), symlinks=True, ignore=_skip_aoci_lock_runtime)
 
     return sorted(sensitive_warnings)
 

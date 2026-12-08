@@ -164,6 +164,9 @@ func ValidateSubmission(root, batchID, compositeIdentity, scopePolicyIdentity, c
 		}
 		return Receipt{}, err
 	}
+	if receipt.Superseded {
+		return Receipt{}, fmt.Errorf("code_revision_draft_superseded")
+	}
 	if !allowPostimage && !receiptPreimageCurrent(receipt, compositeIdentity, scopePolicyIdentity, codeVolumePath, codeVolumeSHA256) {
 		return Receipt{}, ErrPlanStale
 	}
@@ -182,7 +185,7 @@ func ReceiptCurrent(root string, receipt Receipt, compositeIdentity, scopePolicy
 }
 
 func receiptPreimageCurrent(receipt Receipt, compositeIdentity, scopePolicyIdentity, codeVolumePath, codeVolumeSHA256 string) bool {
-	return receipt.CompositeIdentity == compositeIdentity &&
+	return !receipt.Superseded && receipt.CompositeIdentity == compositeIdentity &&
 		receipt.ScopePolicyIdentity == scopePolicyIdentity &&
 		receipt.CodeVolumePath == codeVolumePath &&
 		receipt.CodeVolumeSHA256 == codeVolumeSHA256
@@ -281,7 +284,7 @@ func resolveExactSubmissionReceipt(root, compositeIdentity, scopePolicyIdentity,
 		}
 		seen[candidateBatchID] = true
 		receipt, loadErr := LoadReceipt(root, candidateBatchID)
-		if loadErr != nil || receipt.CompositeIdentity != compositeIdentity ||
+		if loadErr != nil || receipt.Superseded || receipt.CompositeIdentity != compositeIdentity ||
 			receipt.ScopePolicyIdentity != scopePolicyIdentity || receipt.CodeVolumePath != codeVolumePath ||
 			(!allowPostimage && receipt.CodeVolumeSHA256 != codeVolumeSHA256) || !submissionExactlyMatches(receipt, submissions) ||
 			!receiptSourcesCurrent(root, receipt) {
@@ -442,7 +445,7 @@ func LoadReceipt(root, batchID string) (Receipt, error) {
 }
 
 func savePlan(root, compositeIdentity, scopePolicyIdentity, codeVolumePath, codeVolumeSHA256 string, all, selected []Candidate, limit int, logical string) (Plan, error) {
-	plan, publish := preparePlan(compositeIdentity, scopePolicyIdentity, codeVolumePath, codeVolumeSHA256, all, selected, limit, logical)
+	plan, publish := preparePlan(compositeIdentity, scopePolicyIdentity, codeVolumePath, codeVolumeSHA256, all, selected, limit, logical, "")
 	if err := publish(root); err != nil {
 		return Plan{}, err
 	}
@@ -458,14 +461,51 @@ func PrepareBatch(ids ParallelIdentities, logical string, all, selected []Candid
 	if err := validateCandidates(all); err != nil {
 		return Plan{}, nil, err
 	}
-	plan, publish := preparePlan(ids.CompositeIdentity, ids.ScopePolicyIdentity, ids.CodeVolumePath, ids.CodeVolumeSHA256, all, selected, limit, logical)
+	plan, publish := preparePlan(ids.CompositeIdentity, ids.ScopePolicyIdentity, ids.CodeVolumePath, ids.CodeVolumeSHA256, all, selected, limit, logical, "")
 	plan.TransportBudgetBytes = transportBytes
 	return plan, publish, nil
 }
 
-func preparePlan(compositeIdentity, scopePolicyIdentity, codeVolumePath, codeVolumeSHA256 string, all, selected []Candidate, limit int, logical string) (Plan, func(string) error) {
+// PrepareRevisionBatch reuses an outstanding draft. An archived revision or
+// completed no-op starts a new generation without replacing its receipt.
+// The caller reads the archive and prepares issuance under the index lock.
+func PrepareRevisionBatch(root string, ids ParallelIdentities, candidates []Candidate, limit, transportBytes int, archivedRevisions map[string]struct{}) (Plan, func(string) error, error) {
+	if len(candidates) == 0 || len(candidates) > limit {
+		return Plan{}, nil, fmt.Errorf("code_candidate_batch_limit_invalid")
+	}
+	if err := validateCandidates(candidates); err != nil {
+		return Plan{}, nil, err
+	}
+	for generation := ""; ; {
+		plan, publish := preparePlan(ids.CompositeIdentity, ids.ScopePolicyIdentity, ids.CodeVolumePath,
+			ids.CodeVolumeSHA256, candidates, candidates, limit, "", generation)
+		plan.TransportBudgetBytes = transportBytes
+		if _, archived := archivedRevisions[plan.BatchID]; archived {
+			generation = plan.BatchID
+			continue
+		}
+		if _, err := os.Lstat(receiptPath(root, plan.BatchID)); os.IsNotExist(err) {
+			return plan, publish, nil
+		} else if err != nil {
+			return Plan{}, nil, err
+		}
+		receipt, err := LoadReceipt(root, plan.BatchID)
+		if err != nil || receipt.BatchID != plan.BatchID || !receipt.IsRevision() {
+			return Plan{}, nil, fmt.Errorf("code_revision_receipt_unavailable")
+		}
+		if receipt.CompletedNoOp == nil && !receipt.Superseded {
+			return plan, publish, nil
+		}
+		generation = plan.BatchID
+	}
+}
+
+func preparePlan(compositeIdentity, scopePolicyIdentity, codeVolumePath, codeVolumeSHA256 string, all, selected []Candidate, limit int, logical, revisionGeneration string) (Plan, func(string) error) {
 	allTargets := targetsWithoutCandidateIDs(all)
 	planID := receiptHash("code-cognition-plan/v1", compositeIdentity, scopePolicyIdentity, codeVolumePath, codeVolumeSHA256, encodeTargets(allTargets, false))
+	if revisionGeneration != "" {
+		planID = receiptHash("code-revision-generation/v1", planID, revisionGeneration)
+	}
 	selectedTargets := targetsWithoutCandidateIDs(selected)
 	batchID := receiptHash("code-cognition-batch/v1", planID, encodeTargets(selectedTargets, false))
 	for index := range selectedTargets {
@@ -552,6 +592,24 @@ func validateReceipt(receipt Receipt) error {
 	if err := validateTargets(receipt.Targets, true); err != nil {
 		return err
 	}
+	if receipt.IsRevision() {
+		if receipt.LogicalPlan != "" || len(receipt.AllTargets) != 0 {
+			return fmt.Errorf("code_revision_receipt_invalid")
+		}
+	}
+	if completion := receipt.CompletedNoOp; completion != nil &&
+		(!receipt.IsRevision() || !validSHA256(completion.SubmissionSHA256) || !validSHA256(completion.BaselineSHA256)) {
+		return fmt.Errorf("code_revision_completion_invalid")
+	}
+	if receipt.Superseded && (!receipt.IsRevision() || receipt.CompletedNoOp != nil) {
+		return fmt.Errorf("code_revision_supersede_invalid")
+	}
+	for _, target := range receipt.Targets {
+		if (target.Change == ChangeRevise) != receipt.IsRevision() ||
+			(target.Change == ChangeRevise && target.ExistingEntry == "") {
+			return fmt.Errorf("code_revision_receipt_invalid")
+		}
+	}
 	// A receipt that still carries its complete plan (written before
 	// v0.2.0-rc4) is checked against it as it always was.
 	planHeld := len(receipt.AllTargets) > 0
@@ -593,7 +651,7 @@ func validateTargets(targets []Target, requireCandidateID bool) error {
 	for _, target := range targets {
 		path, err := afs.NormalizeRelPath(target.Path)
 		if err != nil || path != target.Path || target.ObjectRef != "code:"+target.Path || target.ObjectRef <= previous ||
-			(target.Change != "create" && target.Change != "update") || !validSHA256(target.SourceSHA256) ||
+			(target.Change != "create" && target.Change != "update" && target.Change != ChangeRevise) || !validSHA256(target.SourceSHA256) ||
 			(requireCandidateID && !validSHA256(target.CandidateID)) || (!requireCandidateID && target.CandidateID != "") {
 			return fmt.Errorf("code_candidate_target_invalid")
 		}
@@ -683,4 +741,72 @@ func RetireReceipt(root, batchID string) error {
 		}
 	}
 	return nil
+}
+
+// CompleteRevisionNoOp updates only the issued draft. The same lock covers
+// validation of the formal preimage and the transition to completed here.
+func CompleteRevisionNoOp(root string, receipt Receipt, completion NoOpCompletion) error {
+	next := receipt
+	next.CompletedNoOp = &completion
+	return updateRevisionReceipt(root, receipt, next)
+}
+
+// SupersedeRevisionDraft retains the old identity so held submissions cannot revive.
+func SupersedeRevisionDraft(root string, receipt Receipt) error {
+	next := receipt
+	next.Superseded = true
+	return updateRevisionReceipt(root, receipt, next)
+}
+
+func updateRevisionReceipt(root string, prior, next Receipt) error {
+	before, err := json.MarshalIndent(prior, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := validateReceipt(next); err != nil {
+		return err
+	}
+	after, err := json.MarshalIndent(next, "", "  ")
+	if err != nil {
+		return err
+	}
+	return afs.AtomicWriteCAS(receiptPath(root, prior.BatchID), append(after, '\n'), BytesSHA256(append(before, '\n')))
+}
+
+// CurrentSingleReceipts returns current single drafts, excluding completed
+// revisions and the batch being reissued or applied. The caller holds the lock.
+func CurrentSingleReceipts(root string, ids ParallelIdentities, except string, archivedRevisions map[string]struct{}) ([]Receipt, error) {
+	entries, err := os.ReadDir(filepath.Dir(receiptPath(root, "")))
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	var current []Receipt
+	for _, entry := range entries {
+		stem, suffix := strings.CutSuffix(entry.Name(), ".json")
+		if !suffix || entry.IsDir() {
+			continue
+		}
+		batchID, matched := strings.CutPrefix(stem, receiptPrefix)
+		if !matched {
+			batchID, matched = strings.CutPrefix(stem, legacyReceiptPrefix)
+		}
+		_, archived := archivedRevisions[batchID]
+		if !matched || !validSHA256(batchID) || batchID == except || seen[batchID] || archived {
+			continue
+		}
+		seen[batchID] = true
+		receipt, err := LoadReceipt(root, batchID)
+		if err != nil || receipt.BatchID != batchID {
+			return nil, fmt.Errorf("code_candidate_batch_state_unavailable")
+		}
+		if receipt.LogicalPlan == "" && receipt.CompletedNoOp == nil &&
+			ReceiptCurrent(root, receipt, ids.CompositeIdentity, ids.ScopePolicyIdentity, ids.CodeVolumePath, ids.CodeVolumeSHA256) {
+			current = append(current, receipt)
+		}
+	}
+	return current, nil
 }

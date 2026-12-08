@@ -268,6 +268,52 @@ authoring targets and exact Review, Write, and Guard closure, but no generated
 tag or F/R/A/S and no formal write. Relations may expand Review and Guard only.
 Orphans are explicit removal candidates and are never silently deleted.
 
+For a description-only Code correction, Maintain accepts
+intent=targeted_revision with a nonempty, unique list of canonical Code
+object_refs and optional scope=code. The ordinary governance verdict may
+still carry unrelated drift. Every target must already have an Entry and a
+current raw-source Index Baseline record. Ineligible targets are reported
+together in rejected_targets, with no receipt issued. The response binds
+one complete Code batch with change=revise, within the request limits.
+With no object_refs or batch_id the same intent lists current drafts as
+targeted_revision_drafts, giving their batch IDs and exact targets. With
+object_refs, batch_id may name a current targeted draft for a different
+target set. Its receipt is retired under the index lock after the requested
+replacement passes issuance checks. A retired receipt cannot be submitted
+or reissued. This does not supersede ordinary, Database, parallel or
+optimization work and does not discard active recovery.
+Update submits code_batch_id and every full Entry with its unchanged object
+identity and Tag. The write admits only F/R/A/S revisions and refuses
+removals, mixed domains, observe_review and apply_valid. Issuance and fresh
+Apply refuse outstanding competing Code or Database batches, hard governance stops,
+pending recovery and a mismatched formal asset/Baseline pair. Apply checks
+other Entry bytes and unrelated governance findings against the preimage.
+Only the Code Volume Baseline record changes, using exact CAS and the
+existing Entries recovery receipt with both Baseline digests. Ordinary
+governance is reported as assessed and can remain unaligned.
+
+Ordinary Code and Database authoring receipt publication shares the repository
+index lock with targeted Apply. Kernel ownership (flock on macOS and Linux,
+LockFileEx on Windows) ends at close or process exit. The persistent empty
+.aoci/lock.mutex and its .aoci/lock hard-link anchor must identify the same
+regular file. Acquisition fails closed on incompatible paths or filesystems.
+Per-target CAS uses the same protocol independently of the temporary directory.
+For a target within .aoci, the outermost .aoci owns the lock, outside disposable
+transaction directories. Mixed-version writers are unsupported. Stop all writers
+before upgrading or rolling back.
+Active targeted Entries recovery may resume only
+from the proven preimage pair, Code postimage with Baseline preimage, or the
+proven postimage pair. An archived receipt proves only the already-existing
+postimage pair and cannot authorize writes or rollback. If both copies exist
+for the same transaction, the active copy must match the archive and can
+finish only from the proven postimage pair. A target source that moves after
+Code publication must be restored to the issued digest before exact replay.
+Skipping an archived draft requires a matching Entries completion proof. New
+completion records also bind the Code batch ID.
+A complete unchanged revision records its submission digest and Baseline binding without
+publishing formal assets. A retry of the same submission is idempotent. A new
+issuance for the same targets uses a new batch identity.
+
 Maintain also accepts the additive optional input intent=cognition_optimization
 with an optional object_refs filter of canonical code: references. It is valid
 only for an aligned Volumes v1 Code layout with no budget violation: Maintain
@@ -799,15 +845,11 @@ classes:
   `database_candidate_receipt_stale`),
   candidate source changes between Maintain and Update, and normal index lock
   timeouts instruct the caller to wait briefly and call no-argument
-  `aoci_maintain` rather than resubmitting the stale batch. Lock timeouts keep
-  the existing stale-reclaim rules and distinguish a PID not running in this
-  process's view (exited or in another container/PID namespace, with estimated
-  seconds until stale reclaim), a PID-reused dead holder, a verified live
-  holder past the stale threshold (reporting held minutes and advising
-  termination only when recorded process identity matches), and an unverified
-  long-held holder (reporting held minutes and inspecting `.aoci/lock`).
-- Conservative stop: a directory lock that cannot auto-reclaim points to
-  inspecting `.aoci/lock` instead of looping on `aoci_maintain`; formal-asset
+  `aoci_maintain` rather than resubmitting the stale batch. A lock timeout
+  indicates a busy kernel lock.
+- Conservative stop: an invalid lock identity or unsupported filesystem
+  fails immediately and directs the caller to inspect the lock files and
+  filesystem after stopping all writers. Formal-asset
   restoration blockers (such as an out-of-band Volume edit or hand-deleted
   Entry) keep `restore_formal_assets_from_one_commit` consistent across
   `next_action` and `findings[].safe_repair_action`; pending Recovery and
@@ -919,7 +961,7 @@ swap matches `expected` or `new` and that the target itself holds `expected` or
 exchange files without modifying any guarded asset's bytes. When no receipt is
 pending under `.aoci/transactions`, ordinary Volumes `aoci_maintain` (no
 arguments, `scope=code`, or `scope=all`; never `scope=database`,
-`intent=cognition_optimization`, `batch_id`, invalid arguments, or Legacy
+`intent=cognition_optimization`, `intent=targeted_revision`, `batch_id`, invalid arguments, or Legacy
 layouts) invokes this delete-only settlement and records a
 `maintain_settle_atomic_exchange` Ledger event (recording only `paths_count`,
 never asset paths or contents) only when one or more exchange files were
