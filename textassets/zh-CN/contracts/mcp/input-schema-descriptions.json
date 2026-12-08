@@ -27,7 +27,7 @@
     "probe_answers": "仅限check_only：凭记忆回答刚签发的探针",
     "refresh_event_id": "声明refresh_reasons时必填的幂等键",
     "refresh_reasons": "宿主声明的context_compaction和/或phase_transition；semantic_threshold由机器计算",
-    "scope": "all、project、meta、code或database；Volumes v1默认all",
+    "scope": "all、project、meta、code或database；Volumes v1默认all 使用 dir:<仓库相对目录> 交付该目录的 Code 条目并按目录验证。",
     "scope_covered": "当前任务是否仍在已建立的认知范围内",
     "stable_checkpoint": "修改与必要检查是否已到达稳定检查点"
   },
@@ -44,6 +44,7 @@
     "tag_filter": "标签过滤器，如A=Index或C>=7（与keyword至少给一个）"
   },
   "aoci_update_entry": {
+    "apply_valid": "普通维护批次只写入校验通过的条目，失败对象见 retry_scope。回执、来源或事务冲突会停止写入。",
     "batch_id": "aoci_maintain返回的Database批次身份",
     "code_batch_id": "aoci_maintain返回的精确code_plan.batch_id，绝不是authoring_batch.batch_identity",
     "entries": "机器签发当前批次的完整候选集合",

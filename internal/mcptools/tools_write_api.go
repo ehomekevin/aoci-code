@@ -24,6 +24,7 @@ import (
 )
 
 type updateEntryIn struct {
+	ApplyValid   bool                `json:"apply_valid,omitempty"`
 	Path         string              `json:"path,omitempty"`
 	ObjectRef    string              `json:"object_ref,omitempty"`
 	NewEntry     string              `json:"new_entry,omitempty"`
@@ -855,6 +856,7 @@ func handleMCPUpdateBatchReviewed(
 				}
 			}
 		} else {
+			explicitBatches.ApplyValid = request != nil && request.ApplyValid
 			outcome, fail = applyUpdateEntriesAtomicWithBatches(root, items, ledger.SourceAgent, false, "", false, explicitBatches)
 		}
 	}
@@ -1138,13 +1140,18 @@ func handleMCPUpdateBatchReviewed(
 		RootOverview:  alignment.rootOverview,
 		NextCommands:  alignment.nextCommands,
 	}
+	if outcome != nil && len(outcome.Deferred) > 0 {
+		result.Findings = machineFindings(outcome.Deferred)
+		result.RetryScope = repairRetryScope(outcome.Deferred)
+		result.NextAction = machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch
+	}
 	if alignment.finishSiblings {
 		result.NextAction = mcpMessage("maintain.finish_parallel_wave")
 	}
 	if alignment.snapshotLockFailure != "" {
 		result.omitRemaining = true
 		const code = "alignment_snapshot_unavailable"
-		result.Findings = machineFindings{genericMachineFinding(code, "["+code+"] "+alignment.snapshotLockFailure)}
+		result.Findings = append(result.Findings, genericMachineFinding(code, "["+code+"] "+alignment.snapshotLockFailure))
 		result.NextAction = machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch
 	}
 	if optimization != nil {

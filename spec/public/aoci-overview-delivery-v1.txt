@@ -9,6 +9,14 @@ reads, deterministic transport framing, Host confirmation, and model cognition
 attestation through the existing `aoci_overview` MCP tool. It adds no tool,
 semantic Chunk, persistent delivery Session, or second Attestation protocol.
 
+In Volumes v1, scope=dir:<directory> delivers Root and Meta plus Code
+Entries below that case-sensitive repository-relative directory, recursively.
+Use slash-separated path components. A trailing slash is optional. Empty
+selections are rejected. The Code digest in the delivered Volumes describes
+the projected bytes. Use the same scope on every Chunk, Challenge answer
+and checkpoint. A passing Attestation establishes reliability for that
+directory only. Omitting scope preserves ordinary Whole-Index delivery.
+
 Request modes
 -------------
 

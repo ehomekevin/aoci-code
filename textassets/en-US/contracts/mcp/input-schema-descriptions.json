@@ -27,7 +27,7 @@
     "probe_answers": "check_only only: memory-only answers to the probe just issued",
     "refresh_event_id": "Idempotency key, required with refresh_reasons",
     "refresh_reasons": "Host-declared context_compaction and/or phase_transition; semantic_threshold is machine-derived",
-    "scope": "all, project, meta, code, or database; Volumes v1 defaults to all",
+    "scope": "all, project, meta, code, or database; Volumes v1 defaults to all Use dir:<repository-relative directory> for a directory-scoped Code delivery and Attestation.",
     "scope_covered": "Whether the task stays within the established cognition scope",
     "stable_checkpoint": "Whether edits and required checks reached a stable checkpoint"
   },
@@ -44,6 +44,7 @@
     "tag_filter": "Tag filter such as A=Index or C>=7 (this or keyword)"
   },
   "aoci_update_entry": {
+    "apply_valid": "Apply the valid entries of an ordinary batch and list rejected objects in retry_scope. Receipt, source and transaction conflicts stop the write.",
     "batch_id": "Database batch identity from aoci_maintain",
     "code_batch_id": "Exact code_plan.batch_id from aoci_maintain, never authoring_batch.batch_identity",
     "entries": "The complete candidate set of the current machine-issued batch",

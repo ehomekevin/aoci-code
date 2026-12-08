@@ -24,7 +24,7 @@ var mcpInputSchemaFields = map[string][]string{
 	"aoci_get_entries": {"paths", "dir", "volume_id", "object_refs"},
 	"aoci_search":      {"keyword", "tag_filter", "scope"},
 	"aoci_update_entry": {
-		"new_entry", "batch_id", "code_batch_id", "entries", "removals", "observe_review", "root_overview",
+		"apply_valid", "new_entry", "batch_id", "code_batch_id", "entries", "removals", "observe_review", "root_overview",
 		"entries[].path", "entries[].object_ref", "entries[].new_entry", "entries[].source_sha256", "entries[].candidate_id", "removals[].path",
 	},
 	"aoci_maintain":     {"scope", "intent", "object_refs", "approval_request", "observe_review", "include_instructions", "batch_id"},
@@ -240,6 +240,7 @@ func localizedMCPSchema(toolName string, descriptions map[string]string) (map[st
 			"candidate_id":  plainString,
 			"batch_id":      stringProperty("batch_id"),
 			"code_batch_id": stringProperty("code_batch_id"),
+			"apply_valid":   map[string]any{"type": "boolean", "description": descriptions["apply_valid"]},
 			"entries":       entries,
 			"removals":      removals,
 			"observe_review": describedObject(descriptions["observe_review"], map[string]any{
@@ -372,7 +373,7 @@ func localizedMCPSchema(toolName string, descriptions map[string]string) (map[st
 			map[string]any{"type": "boolean"},
 		)
 		return object(map[string]any{
-			"scope": scopeProperty("scope"),
+			"scope": map[string]any{"type": "string", "description": descriptions["scope"], "anyOf": []any{scopeProperty("scope"), map[string]any{"pattern": "^dir:.+$"}}},
 			"cognition_state_version": map[string]any{
 				"type": "string", "const": machinecontract.CognitionStateV2,
 				"description": descriptions["cognition_state_version"],

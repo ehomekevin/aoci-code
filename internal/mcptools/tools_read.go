@@ -207,6 +207,9 @@ func registerReadTools(
 					if loaded.set.LayoutMode == cognition.LayoutVolumesV1 {
 						return handleVolumeOverview(root, mcpServiceVersion, input, loaded, refreshSession, start, volumeOwner(request))
 					}
+					if strings.HasPrefix(input.Scope, "dir:") {
+						return errResult(errBadArgs, "overview_directory_requires_volumes_v1", "")
+					}
 					if input.DeltaSince != "" {
 						return errResult(errBadArgs, "overview_delta_requires_volumes_v1", "")
 					}

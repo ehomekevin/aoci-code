@@ -571,6 +571,9 @@ func splitLines(raw []byte) []string {
 }
 
 func (set *Set) Scope(requested string) (ScopeView, error) {
+	if prefix, ok := strings.CutPrefix(requested, "dir:"); ok {
+		return set.directoryScope(prefix)
+	}
 	scope := strings.ToLower(strings.TrimSpace(requested))
 	if scope == "" {
 		scope = ScopeAll
@@ -611,4 +614,49 @@ func (set *Set) Scope(requested string) (ScopeView, error) {
 	view.Assets = assets
 	view.ScopeIdentity = set.scopeIdentity(scope, assets)
 	return view, nil
+}
+
+// directoryScope projects code Entries after resolving their historical section
+// roots. Keep Root and Meta for interpreting the Entries. The scope name keeps
+// even byte-identical directories in different delivery and proof namespaces.
+func (set *Set) directoryScope(prefix string) (ScopeView, error) {
+	prefix = strings.TrimSuffix(prefix, "/")
+	rel, err := afs.NormalizeRelPath(prefix)
+	if err != nil || rel != prefix || strings.ContainsAny(prefix, "\r\n\t") || set.LayoutMode != LayoutVolumesV1 {
+		return ScopeView{}, fmt.Errorf("invalid directory scope %q", prefix)
+	}
+	code := set.Volumes[ScopeCode]
+	if code == nil {
+		return ScopeView{}, fmt.Errorf("no Code Volume")
+	}
+	var raw strings.Builder
+	raw.WriteString(CodeVolumeMarker + "\n")
+	line := 1
+	section := ""
+	projection := Asset{Descriptor: code.Descriptor, State: code.State}
+	for _, object := range code.Objects {
+		if !strings.HasPrefix(object.CanonicalRef, "code:"+prefix+"/") {
+			continue
+		}
+		if section != object.SourceSection {
+			section = object.SourceSection
+			raw.WriteString(section + "\n")
+			line++
+		}
+		raw.WriteString(object.CanonicalLine + "\n")
+		line++
+		object.SourceLineNumber = line
+		projection.Objects = append(projection.Objects, object)
+	}
+	if len(projection.Objects) == 0 {
+		return ScopeView{}, fmt.Errorf("no entries under %q", prefix)
+	}
+	projection.Raw = []byte(raw.String())
+	projection.Document, _ = index.Parse(raw.String())
+	projection.SHA256 = digestBytes(projection.Raw)
+	projection.ObjectCount = len(projection.Objects)
+	assets := []*Asset{&set.Root, &set.Meta, &projection}
+	scope := "dir:" + prefix
+	return ScopeView{RequestedScope: scope, EffectiveScope: scope, Available: true, AssetState: AssetPresent, Assets: assets,
+		ObjectCount: set.Root.ObjectCount + set.Meta.ObjectCount + projection.ObjectCount, ScopeIdentity: set.scopeIdentity(scope, assets)}, nil
 }

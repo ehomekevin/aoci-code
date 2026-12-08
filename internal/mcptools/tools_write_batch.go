@@ -51,6 +51,7 @@ type AtomicUpdateItem struct {
 
 // AtomicBatchOutcome is the result of planning or applying a whole batch successfully.
 type AtomicBatchOutcome struct {
+	Deferred            []cognition.RepairFinding
 	Items               []*UpdateOutcome
 	Volume              string
 	Volumes             []string
@@ -89,6 +90,7 @@ type normalizedAtomicItem struct {
 }
 
 type atomicBatchPlan struct {
+	deferred        []cognition.RepairFinding
 	outcomes        []*UpdateOutcome
 	finalText       string
 	rels            []string
@@ -110,8 +112,9 @@ type atomicBatchPlan struct {
 // request so an explicit Code or Database batch ID is still validated even
 // when that domain receives zero Entry items.
 type explicitVolumeBatchIDs struct {
-	Code     string
-	Database string
+	ApplyValid bool
+	Code       string
+	Database   string
 }
 
 // planUpdateEntriesAtomic plans the whole batch on the same initial index version.
@@ -523,7 +526,8 @@ func finishPlannedAtomicBatch(
 			return nil, reconcileFail
 		}
 		return &AtomicBatchOutcome{
-			Items: plan.outcomes, Volume: plan.volumeID(), Volumes: plan.volumeIDs(), BaselineNote: baselineNote,
+			Deferred: plan.deferred,
+			Items:    plan.outcomes, Volume: plan.volumeID(), Volumes: plan.volumeIDs(), BaselineNote: baselineNote,
 			BaselineComplete: baselineComplete, FormalWritesStarted: plan.volumePlan.formalWritesStarted,
 			AlreadyApplied: true, RecoveredCount: len(plan.outcomes),
 		}, nil
@@ -551,6 +555,7 @@ func finishPlannedAtomicBatch(
 		}
 	}
 	return &AtomicBatchOutcome{
+		Deferred:            plan.deferred,
 		Items:               plan.outcomes,
 		Volume:              plan.volumeID(),
 		Volumes:             plan.volumeIDs(),

@@ -59,6 +59,7 @@ type cognitionVolumeWriteTarget struct {
 }
 
 type cognitionVolumeBatchPlan struct {
+	issuedCodeBatchID   string // Binds recovery even when every Code candidate was deferred.
 	targets             []cognitionVolumeWriteTarget
 	unchangedGuards     []atomicBatchRecoveryGuard
 	volumePaths         []string
@@ -254,6 +255,49 @@ func planCognitionVolumeUpdatesMode(
 	if len(normalized) == 0 {
 		return nil, &Fail{Code: errBadArgs, Msg: writeMessage("entry.batch.empty")}
 	}
+	// Bind the entire issued batch first. Only projection findings attributed
+	// to specific submitted objects may be deferred; every surviving set is
+	// projected again as a whole, including cross-entry and budget checks.
+	var deferred []cognition.RepairFinding
+	for {
+		plan, fail := projectValidatedBatch(root, loaded, ordered, facts, codeReceipt, databaseReceipt,
+			receiptMode, dryRun, lockedReplayProven, batchKey, recovery, start)
+		if fail == nil {
+			plan.deferred = deferred
+			plan.volumePlan.issuedCodeBatchID = codeBatchID
+			return plan, nil
+		}
+		if !explicit.ApplyValid || !fail.Repairable || len(fail.Findings) == 0 {
+			return nil, fail
+		}
+		rejected := map[int]bool{}
+		for _, finding := range fail.Findings {
+			if finding.CandidateIndex < 1 {
+				return nil, fail
+			}
+			rejected[finding.CandidateIndex] = true
+		}
+		kept := make([]normalizedAtomicItem, 0, len(ordered))
+		for _, item := range ordered {
+			if !rejected[item.originalCandidateIndex] {
+				kept = append(kept, item)
+			}
+		}
+		if len(kept) == len(ordered) {
+			return nil, fail
+		}
+		deferred = append(deferred, fail.Findings...)
+		if len(kept) == 0 {
+			fail.Findings = deferred
+			return nil, fail
+		}
+		ordered = kept
+	}
+}
+
+func projectValidatedBatch(root string, loaded *cognitionRepoCtx, ordered []normalizedAtomicItem, facts *volumegovernance.Facts,
+	codeReceipt *codebatch.Receipt, databaseReceipt *dbcognition.Receipt, receiptMode, dryRun, lockedReplayProven bool,
+	batchKey string, recovery *atomicBatchRecovery, start time.Time) (*atomicBatchPlan, *Fail) {
 	// A removal is admitted only for a Code orphan the shared governance facts
 	// report now: the same proof aoci_remove_entry demands, inside the batch.
 	// A removal whose batch was cut after its Volume write has already
@@ -350,6 +394,12 @@ func planCognitionVolumeUpdatesMode(
 		envelope, fail = landedRemovalEnvelope(loaded.set, landedRemovals)
 	} else {
 		envelope, fail = resolveCognitionChangeEnvelope(loaded.set, candidates)
+	}
+	if !volumes[cognition.ScopeCode] && len(landedRemovals) == 0 {
+		codeReceipt = nil
+	}
+	if !volumes[cognition.ScopeDatabase] {
+		databaseReceipt = nil
 	}
 	if fail == nil && len(landedRemovals) > 0 {
 		keepLandedCodeParticipant(envelope)
@@ -513,7 +563,7 @@ func planCognitionVolumeUpdatesMode(
 		// The Whole-Index size is never a violation, so it never reaches this stop.
 		// (Review correction: this place used to pass the int WholeIndexTokens to a %s template, the strict asset
 		// rendering failed and triggered a writeMessage panic, and a budget violation was escalated into an unlocatable internal error.)
-		findings, unmatched := budgetRepairFindings(projectedBudget.Violations, normalized)
+		findings, unmatched := budgetRepairFindings(projectedBudget.Violations, ordered)
 		if len(unmatched) == 0 {
 			return nil, &Fail{Code: errCandidateInvalid,
 				Msg:  writeMessage("entry.write.budget_failed", "entry_field_budget_exceeded", strconv.Itoa(projectedBudget.WholeIndexTokens)),
@@ -1489,9 +1539,7 @@ func commitCognitionVolumeBatchLocked(root, source string, plan *atomicBatchPlan
 				})
 			}
 		}
-		if volumePlan.codeReceipt != nil {
-			recovery.CodeBatchID = volumePlan.codeReceipt.BatchID
-		}
+		recovery.CodeBatchID = volumePlan.issuedCodeBatchID
 		if err := saveValidatedAtomicBatchRecovery(root, recovery); err != nil {
 			return "", false, &Fail{Code: errInternal, Msg: writeMessage("entry.batch.recovery_save_failed", localeSafeWriteDetail(err.Error()))}
 		}
