@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-08-07T17:44:36Z",
-  "updated_at": "2026-12-08T07:06:18Z",
+  "updated_at": "2026-12-08T07:39:38Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -137,9 +137,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "db7c882165929b9285aa61325923ad07acf5f7b063eeca6f47cef3817bfb11f8",
-      "size": 250924,
-      "normalized_sha256": "db7c882165929b9285aa61325923ad07acf5f7b063eeca6f47cef3817bfb11f8"
+      "sha256": "259c38fa46e3206f876c6cea232473249a50f950374f1f998abc200c0773e567",
+      "size": 250701,
+      "normalized_sha256": "259c38fa46e3206f876c6cea232473249a50f950374f1f998abc200c0773e567"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -8248,9 +8248,9 @@
     },
     "scripts/blackbox/mcp_scenarios.py": {
       "role": "index",
-      "sha256": "fa0326eb0af6bb7a38714c2f3c8c3137abc9780a076bb71d704b9c8f4d88b3b9",
-      "size": 238348,
-      "normalized_sha256": "fa0326eb0af6bb7a38714c2f3c8c3137abc9780a076bb71d704b9c8f4d88b3b9"
+      "sha256": "c52d1ebd7c336d7b4b25346b35c2f7082a64c14bc2e8f6d37d7fa6d51f07917f",
+      "size": 238974,
+      "normalized_sha256": "c52d1ebd7c336d7b4b25346b35c2f7082a64c14bc2e8f6d37d7fa6d51f07917f"
     },
     "scripts/blackbox/mcp_upgrade.py": {
       "role": "index",

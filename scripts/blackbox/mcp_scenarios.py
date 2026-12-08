@@ -877,17 +877,29 @@ def group_c():
     record(g, "C1.chain-survives-server-death", "PASS" if ok else "FAIL", t[:150])
     s2.close()
 
-    # C2: crash-injection loop around update_entry; property: never wedged
+    # C2: crash-injection loop around update_entry; property: never wedged.
+    # A postimage can already be aligned when its killed writer still owns a
+    # young lock. The next iteration's Maintain now needs that same lock to
+    # issue a receipt. Wait through the same reclaim window before requiring
+    # a new candidate, and report any other refusal immediately.
+    def maintain_lock_wait(text):
+        return ("[write_conflict] Timed out" in text
+                and "atomic-batch index lock" in text)
+
     wedged = []
     for it in range(6):
         fpath = os.path.join(fx, "pkg", "f005.go")
         with open(fpath, "a") as f:
             f.write(f"\nfunc F005x{it}() int {{ return {9000+it} }}\n")
         sk = Session(fx)
-        m, t, err = maintain(sk)
-        cands = m.get("candidates") or []
+        for attempt in range(10):
+            m, t, err = maintain(sk)
+            cands = m.get("candidates") or []
+            if cands or not maintain_lock_wait(t) or attempt == 9:
+                break
+            time.sleep(0.3)
         if not cands:
-            wedged.append(f"it{it}: no candidate after mutation"); sk.close(); break
+            wedged.append(f"it{it}: no candidate after mutation: {t[:130]}"); sk.close(); break
         batch = (m.get("code_plan") or {}).get("batch_id")
         entries = [{"path": c["path"], "source_sha256": c["source_sha256"],
                     "candidate_id": c["candidate_id"], "new_entry": entry_line(c["path"])} for c in cands]
@@ -906,7 +918,7 @@ def group_c():
             sr = Session(fx)
             m2, t2, err2 = maintain(sr)
             st = m2.get("status")
-            lock_window = False
+            lock_window = maintain_lock_wait(t2)
             if st == "repair_required" and m2.get("candidates"):
                 r2, t2b, _ = submit_batch(sr, m2)
                 if r2.get("status") == "applied": recovered = True
