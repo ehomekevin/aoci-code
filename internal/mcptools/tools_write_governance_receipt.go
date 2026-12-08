@@ -15,6 +15,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -34,6 +35,7 @@ type entriesGovernanceReceipt struct {
 	PostIndexSHA256 string   `json:"post_index_sha256"`
 	Paths           []string `json:"paths"`
 	CompletedAt     string   `json:"completed_at"`
+	CodeBatchID     string   `json:"code_batch_id,omitempty"`
 }
 
 // EntriesGovernanceProof links an old transaction to the current index through
@@ -64,11 +66,13 @@ func governanceReceiptID(receipt entriesGovernanceReceipt) string {
 		PostIndexSHA256 string   `json:"post_index_sha256"`
 		Paths           []string `json:"paths"`
 		CompletedAt     string   `json:"completed_at"`
+		CodeBatchID     string   `json:"code_batch_id,omitempty"`
 	}{
 		Version: receipt.Version, Kind: receipt.Kind,
 		TransactionID:  receipt.TransactionID,
 		PreIndexSHA256: receipt.PreIndexSHA256, PostIndexSHA256: receipt.PostIndexSHA256,
 		Paths: append([]string{}, receipt.Paths...), CompletedAt: receipt.CompletedAt,
+		CodeBatchID: receipt.CodeBatchID,
 	})
 	digest := sha256.Sum256(payload)
 	return hex.EncodeToString(digest[:])
@@ -93,7 +97,8 @@ func validateGovernanceReceipt(receipt entriesGovernanceReceipt) error {
 		!validRecoverySHA256(receipt.TransactionID) ||
 		!validRecoverySHA256(receipt.PreIndexSHA256) ||
 		!validRecoverySHA256(receipt.PostIndexSHA256) ||
-		receipt.PreIndexSHA256 == receipt.PostIndexSHA256 || len(receipt.Paths) == 0 {
+		receipt.PreIndexSHA256 == receipt.PostIndexSHA256 || len(receipt.Paths) == 0 ||
+		(receipt.CodeBatchID != "" && !validRecoverySHA256(receipt.CodeBatchID)) {
 		return fmt.Errorf("entries_governance_receipt_invalid")
 	}
 	if receipt.ReceiptID != governanceReceiptID(receipt) {
@@ -174,6 +179,9 @@ func saveCompletedEntriesGovernanceReceipt(
 		Paths:           paths,
 		CompletedAt:     time.Now().UTC().Format(time.RFC3339Nano),
 	}
+	if recovery != nil && recovery.RevisionBaselinePostSHA != "" {
+		receipt.CodeBatchID = recovery.CodeBatchID
+	}
 	existingReceipts, err := loadAllEntriesGovernanceReceipts(root)
 	if err != nil {
 		return "", err
@@ -188,6 +196,9 @@ func saveCompletedEntriesGovernanceReceipt(
 		}
 		if matchingReceiptID != "" {
 			return "", fmt.Errorf("entries_governance_receipt_duplicate_transition")
+		}
+		if existing.CodeBatchID != "" && existing.CodeBatchID != receipt.CodeBatchID {
+			return "", fmt.Errorf("entries_governance_code_batch_conflict")
 		}
 		matchingReceiptID = existing.ReceiptID
 	}
@@ -273,24 +284,36 @@ func archivedRevisionIDs(root string) (map[string]struct{}, error) {
 		return nil, err
 	}
 	archived := make(map[string]struct{})
+	var proofs map[string]entriesGovernanceReceipt
 	for _, entry := range entries {
 		name, jsonFile := strings.CutSuffix(entry.Name(), ".json")
 		key, entriesReceipt := strings.CutPrefix(name, "entries-")
 		if !jsonFile || !entriesReceipt || !validRecoverySHA256(key) {
 			continue
 		}
-		info, err := entry.Info()
-		if err != nil {
-			return nil, err
-		}
-		if !info.Mode().IsRegular() {
-			return nil, fmt.Errorf("entries_recovery_archive_not_regular")
-		}
 		recovery, err := loadArchivedEntriesRecovery(root, key)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("entries_archive_invalid: %s", entry.Name())
 		}
 		if recovery.RevisionBaselinePostSHA != "" {
+			if proofs == nil {
+				receipts, err := loadAllEntriesGovernanceReceipts(root)
+				if err != nil {
+					return nil, fmt.Errorf("entries_archive_completion_unavailable: %s", entry.Name())
+				}
+				proofs = make(map[string]entriesGovernanceReceipt, len(receipts))
+				for _, proof := range receipts {
+					if _, duplicate := proofs[proof.TransactionID]; duplicate {
+						return nil, fmt.Errorf("entries_archive_completion_ambiguous: %s", entry.Name())
+					}
+					proofs[proof.TransactionID] = proof
+				}
+			}
+			proof := proofs[key]
+			if proof.PreIndexSHA256 != recovery.PreIndexSHA256 || proof.PostIndexSHA256 != recovery.PostIndexSHA256 ||
+				(proof.CodeBatchID != "" && proof.CodeBatchID != recovery.CodeBatchID) {
+				return nil, fmt.Errorf("entries_archive_completion_unproven: %s", entry.Name())
+			}
 			archived[recovery.CodeBatchID] = struct{}{}
 		}
 	}
@@ -299,14 +322,37 @@ func archivedRevisionIDs(root string) (map[string]struct{}, error) {
 
 func loadEntriesRecoveryIncludingArchive(root, batchKey string) (*atomicBatchRecovery, error) {
 	recovery, err := loadAtomicBatchRecovery(root, batchKey)
-	if err == nil || !os.IsNotExist(err) {
+	if os.IsNotExist(err) {
+		return loadArchivedEntriesRecovery(root, batchKey)
+	}
+	if err != nil || recovery.RevisionBaselinePostSHA == "" {
 		return recovery, err
 	}
-	return loadArchivedEntriesRecovery(root, batchKey)
+	archived, err := loadArchivedEntriesRecovery(root, batchKey)
+	if os.IsNotExist(err) {
+		return recovery, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	archived.archived = false
+	if !reflect.DeepEqual(recovery, archived) {
+		return nil, fmt.Errorf("entries_recovery_archive_conflict")
+	}
+	recovery.archivedTwin = true
+	return recovery, nil
 }
 
 func loadArchivedEntriesRecovery(root, batchKey string) (*atomicBatchRecovery, error) {
-	data, readErr := os.ReadFile(archivedAtomicBatchRecoveryPath(root, batchKey))
+	path := archivedAtomicBatchRecoveryPath(root, batchKey)
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("entries_recovery_archive_not_regular")
+	}
+	data, readErr := os.ReadFile(path)
 	if readErr != nil {
 		return nil, readErr
 	}

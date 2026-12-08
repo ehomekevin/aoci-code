@@ -63,6 +63,8 @@ const (
 // conservative stop guidance.
 type writeConflictKind string
 
+const writeConflictRevisionSourceRecovery writeConflictKind = "revision_source_recovery"
+
 const (
 	writeConflictNone                         writeConflictKind = ""
 	writeConflictPlanStale                    writeConflictKind = "concurrent_plan_stale"

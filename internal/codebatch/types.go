@@ -46,6 +46,7 @@ type Receipt struct {
 	// for an ordinary single current batch. It is outside the batch identity.
 	LogicalPlan   string          `json:"logical_plan,omitempty"`
 	CompletedNoOp *NoOpCompletion `json:"completed_no_op,omitempty"`
+	Superseded    bool            `json:"superseded,omitempty"`
 	// LegacyObservedRelations exists only so old receipts stay readable. Receipt loading refuses unknown fields,
 	// and a receipt issued before the upgrade may carry this field; dropping it would deadlock a plan in progress the instant of the
 	// upgrade. The machine no longer derives anything from R, so this data is discarded once decoded: it takes part in no identity derivation,

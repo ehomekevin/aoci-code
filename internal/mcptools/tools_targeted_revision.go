@@ -29,13 +29,37 @@ type revisionRejection struct {
 	Reason    string `json:"reason"`
 }
 
+const (
+	revisionSourceMoved          = "targeted_revision_source_moved"
+	revisionSourceRecoveryAction = "restore_target_source_to_issued_sha256_then_retry_same_targeted_revision"
+)
+
+type revisionDraft struct {
+	BatchID    string   `json:"batch_id"`
+	ObjectRefs []string `json:"object_refs"`
+}
+
+func describeRevisionDraft(receipt codebatch.Receipt) revisionDraft {
+	draft := revisionDraft{BatchID: receipt.BatchID}
+	for _, target := range receipt.Targets {
+		draft.ObjectRefs = append(draft.ObjectRefs, target.ObjectRef)
+	}
+	return draft
+}
+
 func revisionConflict(reason string) *Fail {
 	return &Fail{Code: errWriteConflict, Msg: "targeted_revision_" + reason}
 }
 
+func revisionBatchStateUnavailable(err error) *Fail {
+	fail := revisionConflict("batch_state_unavailable")
+	fail.Hint = localeSafeWriteDetail(err.Error())
+	return fail
+}
+
 func handleTargetedRevisionMaintain(root, serviceVersion string, input maintainIn, session *cognitionRefreshSession) *mcp.CallToolResult {
 	start := time.Now()
-	if len(input.ObjectRefs) == 0 || input.BatchID != "" || (input.Scope != "" && input.Scope != cognition.ScopeCode) {
+	if (len(input.ObjectRefs) == 0 && input.BatchID != "") || (input.Scope != "" && input.Scope != cognition.ScopeCode) {
 		return failResult(&Fail{Code: errBadArgs, Msg: "targeted_revision_requires_explicit_code_object_refs"})
 	}
 	lock, fail := acquireBatchCommitLock(root)
@@ -57,6 +81,28 @@ func handleTargetedRevisionMaintain(root, serviceVersion string, input maintainI
 	if fail := validateRevisionRepository(loaded, facts); fail != nil {
 		return failResult(fail)
 	}
+	ids := parallelIdentitiesOf(facts, loaded.set)
+	archived, err := archivedRevisionIDs(root)
+	if err != nil {
+		return failResult(revisionBatchStateUnavailable(err))
+	}
+	if len(input.ObjectRefs) == 0 {
+		current, err := codebatch.CurrentSingleReceipts(root, ids, "", archived)
+		if err != nil {
+			return failResult(revisionBatchStateUnavailable(err))
+		}
+		drafts := []revisionDraft{}
+		for _, receipt := range current {
+			if receipt.IsRevision() {
+				drafts = append(drafts, describeRevisionDraft(receipt))
+			}
+		}
+		data, _ := json.Marshal(struct {
+			Status string          `json:"status"`
+			Drafts []revisionDraft `json:"targeted_revision_drafts"`
+		}{autoStatusApplied, drafts})
+		return textResult(string(data))
+	}
 	candidates, rejected := collectRevisionTargets(root, loaded, snapshot, input.ObjectRefs)
 	if len(rejected) != 0 {
 		data, _ := json.Marshal(struct {
@@ -72,17 +118,22 @@ func handleTargetedRevisionMaintain(root, serviceVersion string, input maintainI
 	if len(candidates) > limit {
 		return failResult(&Fail{Code: errBadArgs, Msg: "targeted_revision_exceeds_batch_limit"})
 	}
-	ids := parallelIdentitiesOf(facts, loaded.set)
 	ordered, _ := codebatch.Select(candidates, 0)
-	archived, err := archivedRevisionIDs(root)
-	if err != nil {
-		return failResult(revisionConflict("batch_state_unavailable"))
-	}
 	plan, publish, err := codebatch.PrepareRevisionBatch(root, ids, ordered, limit, transport, archived)
 	if err != nil {
 		return failResult(revisionConflict("invalid_plan"))
 	}
-	if fail := refuseConcurrentRevisionBatch(root, loaded, facts, plan.BatchID, archived); fail != nil {
+	var replaced codebatch.Receipt
+	if input.BatchID != "" {
+		replaced, err = codebatch.LoadReceipt(root, input.BatchID)
+		_, completed := archived[input.BatchID]
+		if err != nil || replaced.BatchID != input.BatchID || !replaced.IsRevision() || completed ||
+			replaced.CompletedNoOp != nil || !codebatch.ReceiptCurrent(root, replaced, ids.CompositeIdentity,
+			ids.ScopePolicyIdentity, ids.CodeVolumePath, ids.CodeVolumeSHA256) || input.BatchID == plan.BatchID {
+			return failResult(revisionConflict("supersede_requires_current_other_draft"))
+		}
+	}
+	if fail := refuseConcurrentRevisionBatch(root, loaded, facts, plan.BatchID, input.BatchID, archived); fail != nil {
 		return failResult(fail)
 	}
 	const action = "author_complete_targeted_revision_batch"
@@ -115,6 +166,12 @@ func handleTargetedRevisionMaintain(root, serviceVersion string, input maintainI
 	data, fits, err := maintainPayload(result, loaded.cfg)
 	if err != nil || !fits || len(data)+1 > transport {
 		return failResult(&Fail{Code: errBadArgs, Msg: "targeted_revision_exceeds_transport_budget"})
+	}
+	// Retire first: interruption can leave no draft, but never two live drafts.
+	if input.BatchID != "" {
+		if err := codebatch.SupersedeRevisionDraft(root, replaced); err != nil {
+			return failResult(revisionConflict("supersede_failed"))
+		}
 	}
 	if err := publish(root); err != nil {
 		return failResult(revisionConflict("receipt_issue_failed"))
@@ -210,7 +267,7 @@ func revisionSourceReason(root string, state *baseline.Baseline, snapshot *manag
 	return ""
 }
 
-func refuseConcurrentRevisionBatch(root string, loaded *cognitionRepoCtx, facts *volumegovernance.Facts, batchID string, archived map[string]struct{}) *Fail {
+func refuseConcurrentRevisionBatch(root string, loaded *cognitionRepoCtx, facts *volumegovernance.Facts, batchID, replacing string, archived map[string]struct{}) *Fail {
 	ids := parallelIdentitiesOf(facts, loaded.set)
 	plan, err := codebatch.LoadParallelPlan(root)
 	if err != nil || (plan == nil && strings.HasPrefix(codebatch.ParallelPlanMarker(root), "parallel-")) {
@@ -245,7 +302,14 @@ func refuseConcurrentRevisionBatch(root string, loaded *cognitionRepoCtx, facts 
 	}
 	drift := facts.CodeDrift
 	for _, receipt := range receipts {
-		if receipt.IsRevision() || receipt.BatchID == checkpoint.Checkpoint.CurrentBatchID {
+		if receipt.IsRevision() {
+			if receipt.BatchID == replacing {
+				continue
+			}
+			draft := describeRevisionDraft(receipt)
+			return revisionConflict("concurrent_batch: batch_id=" + draft.BatchID + " object_refs=" + strings.Join(draft.ObjectRefs, ","))
+		}
+		if receipt.BatchID == checkpoint.Checkpoint.CurrentBatchID {
 			return revisionConflict("concurrent_batch")
 		}
 		for _, target := range receipt.Targets {
@@ -351,7 +415,8 @@ func validateRevisionRecoveryPair(root string, recovery *atomicBatchRecovery) *F
 	if err != nil || (baselineState != cognitiontxn.StatePreimage && baselineState != cognitiontxn.StatePostimage) {
 		return revisionConflict("baseline_recovery_conflict")
 	}
-	if recovery.archived && (volumeState != cognitiontxn.StatePostimage || baselineState != cognitiontxn.StatePostimage) {
+	if (recovery.archived || recovery.archivedTwin) &&
+		(volumeState != cognitiontxn.StatePostimage || baselineState != cognitiontxn.StatePostimage) {
 		return revisionConflict("archived_postimage_required")
 	}
 	if baselineState == cognitiontxn.StatePostimage && volumeState != cognitiontxn.StatePostimage {
@@ -428,7 +493,7 @@ func planRevisionBaseline(root, assessedSHA string, target cognitionVolumeWriteT
 func advanceRevisionBaseline(root string, volumePlan *cognitionVolumeBatchPlan, revision *revisionBaselineWrite) (bool, bool, string) {
 	for rel, expected := range volumePlan.sourceFingerprints {
 		if live, err := afs.HashRegularFileInRoot(root, rel); err != nil || live != expected.SHA256 {
-			return false, false, "targeted_revision_source_moved"
+			return false, false, revisionSourceMoved
 		}
 	}
 	target := volumePlan.targets[0]

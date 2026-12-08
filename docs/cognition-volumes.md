@@ -284,21 +284,31 @@ identity and Tag. Only F/R/A/S may change. An unchanged Entry may be returned
 with the batch. The request takes no removals, Database batch, Observe review
 or `apply_valid`.
 
+To inspect current revision drafts, use `intent=targeted_revision` without
+`object_refs`. The response lists `targeted_revision_drafts` with each batch
+ID and its exact targets. For a different target set, pass the current draft's
+`batch_id` with the new `object_refs` to supersede it explicitly. This only
+retires a draft with no pending recovery. The retired identity stays invalid.
+
 A rejected target stops the entire issuance. `rejected_targets` names each
 ineligible reference and its reason. Active competing Code or Database batches, hard
 governance stops, pending recovery and inconsistent formal bindings prevent
 issuance or a fresh Apply. Apply keeps other Entry bytes and source Baseline
 records and checks that unrelated governance findings match. The Code Volume
 fingerprint is advanced with the new Volume through guarded recovery. The
-ordinary governance verdict still comes from the remaining work. Code and
-Database receipt publication uses the same index lock as targeted Apply.
+ordinary governance verdict still comes from the remaining work. Ordinary
+Code and Database receipt publication uses the same index lock as targeted
+Apply.
 
 The active recovery receipt accepts Code and Baseline both before publication,
 Code published with Baseline still at its preimage, or both published. An
 archived receipt acknowledges only the exact pair already published. An
 unchanged submission records its completion without writing either asset.
 An exact retry can acknowledge that completion, and a fresh batch for the
-same targets receives a new identity.
+same targets receives a new identity. If a target source changes after the
+Code Volume lands, the recovery action asks for the exact issued source bytes
+before retrying the same batch. Save any newer edits separately before restoring
+those bytes and reapply the edits after closing recovery.
 
 The projected CognitionSet must pass the same loader, FRAS-v2, Volume boundary,
 Meta dictionary, identity, and single-Entry relation form checks before the existing Diff/P-23,

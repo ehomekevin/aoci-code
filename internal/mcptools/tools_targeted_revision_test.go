@@ -5,17 +5,21 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/aoci-spec/aoci-code/internal/baseline"
 	"github.com/aoci-spec/aoci-code/internal/codebatch"
 	"github.com/aoci-spec/aoci-code/internal/cognition"
+	afs "github.com/aoci-spec/aoci-code/internal/fs"
 	"github.com/aoci-spec/aoci-code/internal/volumegovernance"
 )
 
@@ -468,6 +472,214 @@ func TestTargetedRevisionArchivedBatchCannotSubmitDifferentDescription(t *testin
 	session := connectMCPClient(t, root)
 	changedArgs := optimizationUpdateArguments(first, appendRevisionDetail)
 	assertRevisionStoppedWithoutWrites(t, root, session, changedArgs, "targeted_revision_archived_postimage_required")
+}
+
+func TestTargetedRevisionDiscoversBlockingDraft(t *testing.T) {
+	root := buildManagedScopeCognitionOptimizationRepo(t, 3)
+	first := issuedRevision(t, connectMCPClient(t, root), revisionFirst, revisionSecond)
+	other := connectMCPClient(t, root)
+	raw := callVolumeTool(t, other, "aoci_maintain", map[string]any{"intent": "targeted_revision"})
+	var listing struct {
+		Drafts []revisionDraft `json:"targeted_revision_drafts"`
+	}
+	want := []revisionDraft{{BatchID: first.CodePlan.BatchID, ObjectRefs: []string{revisionFirst, revisionSecond}}}
+	if err := json.Unmarshal([]byte(raw), &listing); err != nil || !reflect.DeepEqual(listing.Drafts, want) {
+		t.Fatalf("expected the blocking draft, got %s", raw)
+	}
+	raw = revisionMaintain(t, other, revisionThird)
+	if !strings.Contains(raw, "targeted_revision_concurrent_batch") || !strings.Contains(raw, first.CodePlan.BatchID) ||
+		!strings.Contains(raw, revisionFirst) || !strings.Contains(raw, revisionSecond) {
+		t.Fatalf("missing blocking batch and targets: %s", raw)
+	}
+}
+
+func TestTargetedRevisionSupersedesOnlyTheNamedDraft(t *testing.T) {
+	root := buildManagedScopeCognitionOptimizationRepo(t, 3)
+	first := issuedRevision(t, connectMCPClient(t, root), revisionFirst, revisionSecond)
+	session := connectMCPClient(t, root)
+	request := map[string]any{"intent": "targeted_revision", "object_refs": []string{revisionFirst},
+		"batch_id": strings.Repeat("0", 64)}
+	if raw := callVolumeTool(t, session, "aoci_maintain", request); !strings.Contains(raw, "supersede_requires_current_other_draft") {
+		t.Fatalf("unknown batch ID superseded a draft: %s", raw)
+	}
+	request["batch_id"] = first.CodePlan.BatchID
+	raw := callVolumeTool(t, session, "aoci_maintain", request)
+	var next optimizationMaintainPayload
+	if err := json.Unmarshal([]byte(raw), &next); err != nil || next.CodePlan == nil || next.CodePlan.BatchID == first.CodePlan.BatchID {
+		t.Fatalf("could not replace the named draft: %s", raw)
+	}
+	assertRevisionStoppedWithoutWrites(t, root, session, optimizationUpdateArguments(first, replaceRevisionDescription), "code_revision_draft_superseded")
+	args := optimizationUpdateArguments(next, func(_ int, item optimizationCandidatePayload) string { return item.ExistingEntry })
+	if raw := callVolumeTool(t, session, "aoci_update_entry", args); !strings.Contains(raw, `"status":"applied"`) {
+		t.Fatalf("could not finish the replacement draft: %s", raw)
+	}
+	if fresh := issuedRevision(t, session, revisionFirst, revisionSecond); fresh.CodePlan.BatchID == first.CodePlan.BatchID {
+		t.Fatal("reissuing the original targets revived the superseded identity")
+	}
+}
+
+func TestOrdinaryMaintainReclaimsExitedWriterLock(t *testing.T) {
+	const writerRoot = "AOCI_TEST_EXITED_WRITER_ROOT"
+	if root := os.Getenv(writerRoot); root != "" {
+		if _, err := afs.AcquireIndexLock(root); err != nil {
+			t.Fatal(err)
+		}
+		os.Exit(0)
+	}
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("no same-process-view fast reclaim on this platform")
+	}
+	root := buildManagedScopeCognitionOptimizationRepo(t, 3)
+	writeVolumeTestFile(t, root, "optimized/0002.go", "package optimized\nconst Value2 = -1\n")
+	writer := exec.Command(os.Args[0], "-test.run=^TestOrdinaryMaintainReclaimsExitedWriterLock$")
+	writer.Env = append(os.Environ(), writerRoot+"="+root)
+	if output, err := writer.CombinedOutput(); err != nil {
+		t.Fatalf("writer failed to lock: %v: %s", err, output)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".aoci", "lock")); err != nil {
+		t.Fatalf("writer did not leave the lock behind: %v", err)
+	}
+	start := time.Now()
+	raw := callVolumeTool(t, connectMCPClient(t, root), "aoci_maintain", map[string]any{})
+	var batch optimizationMaintainPayload
+	if err := json.Unmarshal([]byte(raw), &batch); err != nil || batch.CodePlan == nil || time.Since(start) >= afs.DefaultLockTimeout {
+		t.Fatalf("ordinary Maintain did not issue promptly after the writer exited: %s", raw)
+	}
+}
+
+func TestTargetedRevisionArchiveTwinCannotReopenPreimage(t *testing.T) {
+	root := buildManagedScopeCognitionOptimizationRepo(t, 3)
+	session := connectMCPClient(t, root)
+	first := issuedRevision(t, session, revisionFirst)
+	args := optimizationUpdateArguments(first, replaceRevisionDescription)
+	applyRevisionChange(t, session, first, replaceRevisionDescription)
+	history, err := filepath.Glob(filepath.Join(root, filepath.FromSlash(entriesRecoveryHistory), "entries-*.json"))
+	if err != nil || len(history) != 1 {
+		t.Fatalf("expected one completed archive: %v (%v)", history, err)
+	}
+	data, err := os.ReadFile(history[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	active := filepath.Join(".aoci", "transactions", filepath.Base(history[0]))
+	writeVolumeTestFile(t, root, active, string(data))
+	paths := []string{"aoci.code.txt", ".aoci/baseline.json"}
+	after := readTargetedRevisionFiles(t, root, paths...)
+	raw := callVolumeTool(t, session, "aoci_update_entry", args)
+	if !strings.Contains(raw, `"status":"applied"`) || !reflect.DeepEqual(after, readTargetedRevisionFiles(t, root, paths...)) {
+		t.Fatalf("could not close an archive interruption at the terminal pair: %s", raw)
+	}
+	revert := issuedRevision(t, session, revisionFirst)
+	applyRevisionChange(t, session, revert, func(_ int, _ optimizationCandidatePayload) string {
+		return first.Candidates[0].ExistingEntry
+	})
+	writeVolumeTestFile(t, root, active, string(data))
+	assertRevisionStoppedWithoutWrites(t, root, session, args, "targeted_revision_archived_postimage_required")
+}
+
+func TestTargetedRevisionNamesInvalidArchive(t *testing.T) {
+	root := buildManagedScopeCognitionOptimizationRepo(t, 3)
+	key := strings.Repeat("a", 64)
+	path := filepath.Join(entriesRecoveryHistory, "entries-"+key+".json")
+	writeVolumeTestFile(t, root, path, "{}\n")
+	raw := revisionMaintain(t, connectMCPClient(t, root), revisionFirst)
+	if !strings.Contains(raw, "targeted_revision_batch_state_unavailable") ||
+		!strings.Contains(raw, filepath.Base(path)) {
+		t.Fatalf("invalid archive was not named: %s", raw)
+	}
+}
+
+func TestTargetedRevisionRequiresCompletionProofForArchivedID(t *testing.T) {
+	root := buildManagedScopeCognitionOptimizationRepo(t, 3)
+	session := connectMCPClient(t, root)
+	first := issuedRevision(t, session, revisionFirst)
+	applyRevisionChange(t, session, first, replaceRevisionDescription)
+	current := issuedRevision(t, session, revisionSecond)
+	files, err := filepath.Glob(filepath.Join(root, filepath.FromSlash(entriesRecoveryHistory), "entries-*.json"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("expected one archive: %v (%v)", files, err)
+	}
+	data, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(files[0]), "entries-"), ".json")
+	archive, err := decodeAtomicBatchRecovery(data, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive.CodeBatchID = current.CodePlan.BatchID
+	for _, batchKey := range []string{key, strings.Repeat("b", 64)} {
+		archive.BatchKey = batchKey
+		modified, err := json.Marshal(archive)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := archivedAtomicBatchRecoveryPath(root, batchKey)
+		if err := os.WriteFile(path, modified, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		raw := revisionMaintain(t, session, revisionThird)
+		if !strings.Contains(raw, "entries_archive_completion_unproven") || !strings.Contains(raw, filepath.Base(path)) {
+			t.Fatalf("archive supplied an unproven completed identity: %s", raw)
+		}
+		if batchKey == key {
+			if err := os.WriteFile(path, data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if raw := revisionMaintain(t, session, revisionThird); !strings.Contains(raw, current.CodePlan.BatchID) {
+		t.Fatalf("current draft was hidden after repairing the archive: %s", raw)
+	}
+}
+
+func TestTargetedRevisionRecoveryGuidesSourceRestore(t *testing.T) {
+	root := buildManagedScopeCognitionOptimizationRepo(t, 3)
+	path := filepath.Join(root, "optimized", "0000.go")
+	originalSource, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := connectMCPClient(t, root)
+	args := optimizationUpdateArguments(issuedRevision(t, session, revisionFirst), replaceRevisionDescription)
+	priorWrite := writeAtomicIndex
+	t.Cleanup(func() { writeAtomicIndex = priorWrite })
+	writeAtomicIndex = func(pathToWrite string, data []byte, oldSHA string) error {
+		if err := priorWrite(pathToWrite, data, oldSHA); err != nil {
+			return err
+		}
+		return os.WriteFile(path, []byte("package optimized\nconst Value0 = -1\n"), 0o644)
+	}
+	first := callVolumeTool(t, session, "aoci_update_entry", args)
+	writeAtomicIndex = priorWrite
+	retry := callVolumeTool(t, session, "aoci_update_entry", args)
+	for _, raw := range []string{first, retry} {
+		if !strings.Contains(raw, `"status":"stopped"`) ||
+			!strings.Contains(raw, `"next_action":"`+revisionSourceRecoveryAction+`"`) ||
+			!strings.Contains(raw, `"safe_repair_action":"`+revisionSourceRecoveryAction+`"`) {
+			t.Fatalf("source recovery guidance must agree on restore and exact replay: %s", raw)
+		}
+	}
+	if err := os.WriteFile(path, originalSource, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if raw := callVolumeTool(t, session, "aoci_update_entry", args); !strings.Contains(raw, `"status":"applied"`) {
+		t.Fatalf("could not complete the bound recovery after restoring source: %s", raw)
+	}
+}
+
+func TestTargetedRevisionLockContractNamesOrdinaryPublication(t *testing.T) {
+	data, err := os.ReadFile("../../spec/public/aoci-cognition-volumes-v1.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(strings.Fields(string(data)), " "),
+		"Ordinary Code and Database authoring receipt publication shares the repository index lock with targeted Apply.") {
+		t.Fatal("the specification must limit shared receipt publication locking to ordinary Code and Database batches")
+	}
 }
 
 func completeRevisionRoundTrip(t *testing.T, root string) optimizationMaintainPayload {

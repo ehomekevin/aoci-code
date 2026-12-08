@@ -26,6 +26,7 @@ import (
 
 type atomicBatchRecovery struct {
 	archived                bool                                 // Runtime provenance, never serialized.
+	archivedTwin            bool                                 // Archive published before the active copy was removed.
 	Version                 int                                  `json:"version"`
 	BatchKey                string                               `json:"batch_key"`
 	PreIndexSHA256          string                               `json:"pre_index_sha256"`

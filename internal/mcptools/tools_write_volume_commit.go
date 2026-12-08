@@ -237,14 +237,14 @@ func planCognitionVolumeUpdatesMode(
 					if underLock && receipt.CompletedNoOp == nil {
 						archived, err := archivedRevisionIDs(root)
 						if err != nil {
-							return nil, revisionConflict("batch_state_unavailable")
+							return nil, revisionBatchStateUnavailable(err)
 						}
 						// A changed payload can miss the exact archive key, but
 						// cannot turn the published batch back into a draft.
 						if _, completed := archived[receipt.BatchID]; completed {
 							return nil, revisionConflict("archived_postimage_required")
 						}
-						if fail := refuseConcurrentRevisionBatch(root, loaded, facts, receipt.BatchID, archived); fail != nil {
+						if fail := refuseConcurrentRevisionBatch(root, loaded, facts, receipt.BatchID, "", archived); fail != nil {
 							return nil, fail
 						}
 					}
@@ -498,6 +498,11 @@ func projectValidatedBatch(root string, loaded *cognitionRepoCtx, ordered []norm
 		if item.rel != "" {
 			fingerprint, err := baseline.HashFile(filepath.Join(root, filepath.FromSlash(item.rel)))
 			if err != nil || (fingerprint.SHA256 != item.sourceSHA256 && !(dryRun && item.sourceSHA256 == "")) {
+				if recovery != nil && !recovery.archived && recovery.RevisionBaselinePostSHA != "" && codeRecoveryPostimage(root, recovery) {
+					fail := revisionConflict("source_moved: code:" + item.rel)
+					fail.ConflictKind = writeConflictRevisionSourceRecovery
+					return nil, fail
+				}
 				return nil, &Fail{Code: errWriteConflict, Msg: writeMessage("entry.volume.source_conflict", "code:"+item.rel), Hint: writeMessage("entry.batch.hint.refresh_binding"), ConflictKind: writeConflictPlanStale}
 			}
 			sourceFingerprints[item.rel] = fingerprint

@@ -956,6 +956,12 @@ func handleMCPUpdateBatchReviewed(
 			SemanticFiles:   len(input),
 		}
 		appendAutoFinalizeEvent(root, autoStatusStopped, metrics)
+		finding := genericMachineFinding("baseline_incomplete", outcome.BaselineNote)
+		nextAction := mcpContract(textassets.ContractMaintainActionBaselineReplay)
+		if outcome.BaselineNote == revisionSourceMoved {
+			nextAction = revisionSourceRecoveryAction
+			finding.SafeRepairAction = nextAction
+		}
 		return textResult(renderAutoResult(autoResult{
 			Version:             1,
 			Status:              autoStatusStopped,
@@ -966,10 +972,8 @@ func handleMCPUpdateBatchReviewed(
 			Receipt:             currentWriteCognitionReceipt(root, mcpServiceVersion),
 			Metrics:             metrics,
 			Audit:               buildAutoAudit(input, outcome),
-			Findings:            machineFindings{genericMachineFinding("baseline_incomplete", outcome.BaselineNote)},
-			NextAction: mcpContract(
-				textassets.ContractMaintainActionBaselineReplay,
-			),
+			Findings:            machineFindings{finding},
+			NextAction:          nextAction,
 		}))
 	}
 	if optimizationContext != nil && !optimizationContext.AlreadyAdvanced && optimizationRecoveryNeedsCompletion {
@@ -1207,6 +1211,9 @@ func applyStoppedConflictGuidance(fail *Fail, findings []cognition.RepairFinding
 	case writeConflictPlanStale:
 		nextAction = writeMessage("entry.batch.next_action.concurrent_plan_stale")
 		action = writeMessage("entry.batch.action.concurrent_plan_stale")
+	case writeConflictRevisionSourceRecovery:
+		nextAction = revisionSourceRecoveryAction
+		action = nextAction
 	case writeConflictLockTimeout:
 		nextAction = writeMessage("entry.batch.next_action.concurrent_lock_timeout")
 		action = writeMessage("entry.batch.action.concurrent_lock_timeout")

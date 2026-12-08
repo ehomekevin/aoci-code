@@ -10,9 +10,9 @@
 // prepared owner is written atomically and in full first, then published as the canonical lock file with
 // os.Link's O_EXCL semantics; identity and lock visibility are one filesystem atomic action, standard library only on both platforms.
 //
-// Stale-lock takeover: a crashed holder leaves an orphan lock. For an ordinary file lock, only when the mtime is
-// past the threshold and the operating system confirms the owner process has exited does a waiter complete the
-// takeover with a hard-link tombstone and an inode re-check. The directory lock used where hard links are
+// Stale-lock takeover: a file lock may be reclaimed after the age threshold with a reclaimable owner,
+// or sooner when the same process view proves the owner exited. Takeover uses a hard-link tombstone
+// and an inode re-check. The directory lock used where hard links are
 // unavailable has no portable directory rename CAS, so stale recovery must fail closed and never moves a canonical directory an earlier Stat may have seen replaced.
 //
 // Token against wrong deletion: the canonical lock file carries its creator's random token; Release reads the
@@ -37,7 +37,12 @@ import (
 	"math"
 	"math/rand"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"syscall"
 	"time"
 )
 
@@ -158,7 +163,7 @@ const (
 
 // lockContent is the lock file's JSON: diagnostics plus the token against wrong deletion
 type lockContent struct {
-	// PID is the holder's process id (diagnostic, never a criterion)
+	// PID is the holder's process ID used for liveness lookup and diagnostics.
 	PID int `json:"pid"`
 	// Token is the random token, the only criterion Release checks identity by
 	Token string `json:"token"`
@@ -166,6 +171,7 @@ type lockContent struct {
 	CreatedAt string `json:"created_at"`
 	// ProcessIdentity binds the operating system's process start identity so PID reuse is not mistaken for the original owner being alive.
 	ProcessIdentity string `json:"process_identity,omitempty"`
+	ProcessView     string `json:"process_view,omitempty"`
 }
 
 // Lock is a held lock handle. Release it after use (defer is recommended); a forgotten release is backed by stale takeover.
@@ -228,7 +234,7 @@ func acquireLockWith(lockPath string, timeout, stale time.Duration) (*Lock, erro
 			if st.IsDir() && len(observedOwner) == 0 && age > directoryInitializationStale {
 				ownerReclaimable = true
 			}
-			if age > stale && ownerReclaimable {
+			if (age > stale && ownerReclaimable) || (!st.IsDir() && ownerExitedHere(observedOwner, liveness)) {
 				moved, moveErr := quarantineStaleLock(lockPath, st, observedOwner)
 				if moveErr != nil {
 					return nil, moveErr
@@ -403,6 +409,44 @@ func observeOwnerLiveness(ownerData []byte) lockOwnerLiveness {
 	return lockOwnerLiveUnverified
 }
 
+// An absent PID is only conclusive from the writer's boot and PID namespace.
+var lockProcessView = sync.OnceValue(func() string {
+	switch runtime.GOOS {
+	case "darwin":
+		boot, err := exec.Command("/usr/sbin/sysctl", "-n", "kern.bootsessionuuid").Output()
+		if id := strings.TrimSpace(string(boot)); err == nil && id != "" {
+			return "darwin:" + id
+		}
+	case "linux":
+		boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+		ns, nsErr := os.Readlink("/proc/self/ns/pid")
+		if id := strings.TrimSpace(string(boot)); err == nil && nsErr == nil && id != "" && ns != "" {
+			return "linux:" + id + ":" + ns
+		}
+	}
+	return ""
+})
+
+func ownerExitedHere(data []byte, liveness lockOwnerLiveness) bool {
+	if liveness != lockOwnerDead && liveness != lockOwnerUnobservable {
+		return false
+	}
+	var owner lockContent
+	if json.Unmarshal(data, &owner) != nil || owner.PID <= 0 || owner.Token == "" ||
+		owner.ProcessView == "" || owner.ProcessView != lockProcessView() {
+		return false
+	}
+	if liveness == lockOwnerDead {
+		return true
+	}
+	process, err := os.FindProcess(owner.PID)
+	if err != nil {
+		return false
+	}
+	defer process.Release()
+	return errors.Is(process.Signal(syscall.Signal(0)), os.ErrProcessDone)
+}
+
 // tryCreateLock prepares the complete identity first, then publishes the canonical lock atomically with a hard link.
 func tryCreateLock(lockPath, token string) (bool, error) {
 	processIdentityValue, processAliveValue, processKnown := lockProcessIdentity(os.Getpid())
@@ -414,6 +458,7 @@ func tryCreateLock(lockPath, token string) (bool, error) {
 		Token:           token,
 		CreatedAt:       time.Now().UTC().Format(time.RFC3339),
 		ProcessIdentity: processIdentityValue,
+		ProcessView:     lockProcessView(),
 	})
 	if merr != nil {
 		return false, fmt.Errorf("序列化锁内容失败: %w", merr)

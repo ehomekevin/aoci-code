@@ -29,8 +29,7 @@ type maintainIn struct {
 	// IncludeInstructions asks for the complete authoring contract on this
 	// response even when this process already sent it (maintain_contract.go).
 	IncludeInstructions bool `json:"include_instructions,omitempty"`
-	// BatchID asks for one issued sibling of the current parallel plan as the
-	// complete current batch (L4); only while a parallel plan is outstanding.
+	// BatchID delivers a parallel sibling or explicitly replaces a revision draft.
 	BatchID string `json:"batch_id,omitempty"`
 }
 

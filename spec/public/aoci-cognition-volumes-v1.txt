@@ -275,6 +275,13 @@ still carry unrelated drift. Every target must already have an Entry and a
 current raw-source Index Baseline record. Ineligible targets are reported
 together in rejected_targets, with no receipt issued. The response binds
 one complete Code batch with change=revise, within the request limits.
+With no object_refs or batch_id the same intent lists current drafts as
+targeted_revision_drafts, giving their batch IDs and exact targets. With
+object_refs, batch_id may name a current targeted draft for a different
+target set. Its receipt is retired under the index lock after the requested
+replacement passes issuance checks. A retired receipt cannot be submitted
+or reissued. This does not supersede ordinary, Database, parallel or
+optimization work and does not discard active recovery.
 Update submits code_batch_id and every full Entry with its unchanged object
 identity and Tag. The write admits only F/R/A/S revisions and refuses
 removals, mixed domains, observe_review and apply_valid. Issuance and fresh
@@ -285,12 +292,20 @@ Only the Code Volume Baseline record changes, using exact CAS and the
 existing Entries recovery receipt with both Baseline digests. Ordinary
 governance is reported as assessed and can remain unaligned.
 
-Code and Database authoring receipt publication shares the repository index
-lock with targeted Apply. Active targeted Entries recovery may resume only
+Ordinary Code and Database authoring receipt publication shares the repository
+index lock with targeted Apply. For regular locks, a recorded matching process
+view permits early takeover when the operating system proves the owner exited.
+Without that proof the usual lock age and liveness conditions apply.
+Active targeted Entries recovery may resume only
 from the proven preimage pair, Code postimage with Baseline preimage, or the
 proven postimage pair. An archived receipt proves only the already-existing
-postimage pair and cannot authorize writes or rollback. A complete unchanged
-revision records its exact submission digest and Baseline binding without
+postimage pair and cannot authorize writes or rollback. If both copies exist
+for the same transaction, the active copy must match the archive and can
+finish only from the proven postimage pair. A target source that moves after
+Code publication must be restored to the issued digest before exact replay.
+Skipping an archived draft requires a matching Entries completion proof. New
+completion records also bind the Code batch ID.
+A complete unchanged revision records its submission digest and Baseline binding without
 publishing formal assets. A retry of the same submission is idempotent. A new
 issuance for the same targets uses a new batch identity.
 
