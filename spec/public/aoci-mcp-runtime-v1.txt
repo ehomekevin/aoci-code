@@ -149,3 +149,17 @@ answered with another file's Entry. A path with a `..` segment, or one
 through a symbolic link, is no Git path and is looked up as sent; the
 existence check never leaves the repository. A path with no Entry answers
 `Not indexed` with the identity it was looked up as.
+
+Ordinary mixed-quality Entry batches
+------------------------------------
+
+An aoci_update_entry request may set apply_valid=true when submitting the
+complete ordinary maintenance batch. The server checks receipt bindings
+before projection and can defer semantic defects attributed to individual
+candidates. It validates the remaining projection together before committing
+it in one transaction. The applied count covers the accepted subset.
+retry_scope identifies deferred objects and findings gives their reasons.
+Call aoci_maintain again for the current pending batch and its bindings.
+An all-rejected batch writes nothing. Omitting apply_valid retains the
+atomic all-or-repair behavior. Optimization checkpoints retain their
+original complete-batch contract.

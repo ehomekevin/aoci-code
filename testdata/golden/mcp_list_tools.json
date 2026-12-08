@@ -349,14 +349,23 @@
           "uniqueItems": true
         },
         "scope": {
-          "description": "all、project、meta、code或database；Volumes v1默认all",
-          "enum": [
-            "all",
-            "project",
-            "meta",
-            "code",
-            "database"
+          "anyOf": [
+            {
+              "description": "all、project、meta、code或database；Volumes v1默认all 使用 dir:\u003c仓库相对目录\u003e 交付该目录的 Code 条目并按目录验证。",
+              "enum": [
+                "all",
+                "project",
+                "meta",
+                "code",
+                "database"
+              ],
+              "type": "string"
+            },
+            {
+              "pattern": "^dir:.+$"
+            }
           ],
+          "description": "all、project、meta、code或database；Volumes v1默认all 使用 dir:\u003c仓库相对目录\u003e 交付该目录的 Code 条目并按目录验证。",
           "type": "string"
         },
         "scope_covered": {
@@ -467,6 +476,10 @@
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
+        "apply_valid": {
+          "description": "普通维护批次只写入校验通过的条目，失败对象见 retry_scope。回执、来源或事务冲突会停止写入。",
+          "type": "boolean"
+        },
         "batch_id": {
           "description": "aoci_maintain返回的Database批次身份",
           "type": "string"

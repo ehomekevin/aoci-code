@@ -821,3 +821,31 @@ func TestReplayAndFingerprintOnlyApplyReportBaselinePublicationTruthfully(t *tes
 		}
 	})
 }
+
+func TestPartialMixedBatchRecoversWithRejectedCode(t *testing.T) {
+	root, _, args := setupMixedUnchangedCodeFixture(t)
+	args["apply_valid"] = true
+	for _, entry := range args["entries"].([]map[string]any) {
+		if entry["path"] != nil {
+			entry["new_entry"] = "main.go[ZZ]: F:fixture | R:- | A:- | S:-"
+		}
+	}
+	client := connectMCPClient(t, root)
+	original := saveAtomicBaseline
+	t.Cleanup(func() { saveAtomicBaseline = original })
+	saveAtomicBaseline = func(string, *baseline.Baseline) error {
+		return errors.New("simulated interruption after Database Volume write")
+	}
+	cut := decodeMaintainJSON(t, callVolumeTool(t, client, "aoci_update_entry", args))
+	saveAtomicBaseline = original
+	if cut["status"] != autoStatusStopped || cut["formal_writes_started"] != true {
+		t.Fatalf("fault did not interrupt commit: %v", cut)
+	}
+	recovered := decodeMaintainJSON(t, callVolumeTool(t, client, "aoci_update_entry", args))
+	if recovered["status"] != autoStatusApplied || recovered["aligned"] != false {
+		t.Fatalf("replay: %v", recovered)
+	}
+	if pending := maintainVolumeResult(t, root); heldCandidatePaths(pending) != "main.go" {
+		t.Fatalf("pending: %s", heldCandidatePaths(pending))
+	}
+}

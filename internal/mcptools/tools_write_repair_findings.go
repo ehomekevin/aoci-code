@@ -105,6 +105,35 @@ func localizeFRASCause(finding *cognition.RepairFinding) {
 }
 
 func safeRepairAction(finding cognition.RepairFinding) string {
+	switch finding.RuleCode {
+	case "code_candidate_path_mismatch":
+		return writeMessage("entry.repair.action.code_path")
+	case "code_object_ref_requires_path":
+		return writeMessage("entry.repair.action.code_object_ref")
+	case "code_candidate_id_mismatch":
+		return writeMessage("entry.repair.action.code_candidate_id")
+	case "code_candidate_source_sha256_mismatch":
+		return writeMessage("entry.repair.action.code_source_sha256")
+	case "code_candidate_batch_id_mismatch":
+		return writeMessage("entry.repair.action.code_batch_id")
+	case "code_candidate_batch_incomplete",
+		"database_candidate_batch_incomplete",
+		"cognition_optimization_batch_incomplete":
+		return writeMessage("entry.repair.action.code_batch_incomplete")
+	case "database_candidate_id_mismatch":
+		return writeMessage("entry.repair.action.database_candidate_id")
+	case "database_candidate_batch_id_mismatch":
+		return writeMessage("entry.repair.action.database_batch_id")
+	case "entry_field_budget_exceeded", "code_directory_unspellable", "code_root_unspellable":
+		return candidateRepairAdvice(finding)
+	default:
+		return writeMessage("entry.repair.action.current_batch", candidateRepairAdvice(finding))
+	}
+}
+
+// candidateRepairAdvice describes the repair independently of the batch
+// that will carry it. Partial writes retire the submitted batch bindings.
+func candidateRepairAdvice(finding cognition.RepairFinding) string {
 	limit := repairMachineValue(finding.Expected)
 	switch finding.RuleCode {
 	case "fras_f_too_long":
@@ -135,28 +164,10 @@ func safeRepairAction(finding cognition.RepairFinding) string {
 		return writeMessage("entry.repair.action.tag")
 	case "impact_candidate_duplicate":
 		return writeMessage("entry.repair.action.duplicate")
-	case "code_candidate_path_mismatch":
-		return writeMessage("entry.repair.action.code_path")
-	case "code_object_ref_requires_path":
-		return writeMessage("entry.repair.action.code_object_ref")
 	case "code_directory_unspellable":
 		return writeMessage("entry.repair.action.directory_unspellable")
 	case "code_root_unspellable":
 		return writeMessage("entry.repair.action.root_unspellable")
-	case "code_candidate_id_mismatch":
-		return writeMessage("entry.repair.action.code_candidate_id")
-	case "code_candidate_source_sha256_mismatch":
-		return writeMessage("entry.repair.action.code_source_sha256")
-	case "code_candidate_batch_id_mismatch":
-		return writeMessage("entry.repair.action.code_batch_id")
-	case "code_candidate_batch_incomplete",
-		"database_candidate_batch_incomplete",
-		"cognition_optimization_batch_incomplete":
-		return writeMessage("entry.repair.action.code_batch_incomplete")
-	case "database_candidate_id_mismatch":
-		return writeMessage("entry.repair.action.database_candidate_id")
-	case "database_candidate_batch_id_mismatch":
-		return writeMessage("entry.repair.action.database_batch_id")
 	case "impact_object_missing":
 		return writeMessage("entry.repair.action.object_missing")
 	case "impact_object_already_present":

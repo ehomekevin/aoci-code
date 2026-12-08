@@ -27,7 +27,7 @@ func IsCanonicalDatabaseRef(ref string) bool {
 
 func parseCodeVolume(repositoryRoot string, raw []byte, sq *index.SQuotaThresholds) (*index.Document, []Object, []Finding) {
 	doc, warnings := index.Parse(string(raw))
-	index.ResolveRelPaths(doc, repositoryRoot)
+	directories := index.ResolveRelPaths(doc, repositoryRoot)
 	findings := make([]Finding, 0, len(warnings))
 	for _, warning := range warnings {
 		findings = append(findings, Finding{Code: "code_parse_warning", AssetID: "code", Line: warning.LineNo, Message: warning.Msg})
@@ -51,7 +51,7 @@ func parseCodeVolume(repositoryRoot string, raw []byte, sq *index.SQuotaThreshol
 					Code: violation.Code, AssetID: "code", Line: entry.LineNo, Message: violation.Message,
 				})
 			}
-			objects = append(objects, Object{VolumeID: "code", Kind: "file", Name: entry.Filename, CanonicalRef: "code:" + entry.RelPath, Entry: entry, CanonicalLine: entry.FullLine, SourceSection: section.HeaderLine, SourceLineNumber: entry.LineNo})
+			objects = append(objects, Object{VolumeID: "code", Kind: "file", Name: entry.Filename, CanonicalRef: "code:" + entry.RelPath, Entry: entry, CanonicalLine: entry.FullLine, SourceSection: section.HeaderLine, sectionDirectory: directories[section], SourceLineNumber: entry.LineNo})
 		}
 	}
 	return doc, objects, findings
