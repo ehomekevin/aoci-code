@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -630,21 +631,25 @@ func (set *Set) directoryScope(prefix string) (ScopeView, error) {
 		return ScopeView{}, fmt.Errorf("no Code Volume")
 	}
 	var raw strings.Builder
-	raw.WriteString(CodeVolumeMarker + "\n")
-	line := 1
-	section := ""
+	// The root anchor lets a reader resolve even a single selected section
+	// after the historical checkout and the other sections have been omitted.
+	section := "===" + index.NeutralRepositoryRoot + "/==="
+	raw.WriteString(CodeVolumeMarker + "\n" + section + "\n")
+	line := 2
 	projection := Asset{Descriptor: code.Descriptor, State: code.State}
 	for _, object := range code.Objects {
 		if !strings.HasPrefix(object.CanonicalRef, "code:"+prefix+"/") {
 			continue
 		}
-		if section != object.SourceSection {
-			section = object.SourceSection
+		header := "===" + path.Join(index.NeutralRepositoryRoot, object.sectionDirectory) + "/==="
+		if section != header {
+			section = header
 			raw.WriteString(section + "\n")
 			line++
 		}
 		raw.WriteString(object.CanonicalLine + "\n")
 		line++
+		object.SourceSection = section
 		object.SourceLineNumber = line
 		projection.Objects = append(projection.Objects, object)
 	}

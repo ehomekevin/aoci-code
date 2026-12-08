@@ -77,6 +77,7 @@ type Object struct {
 	CanonicalRef     string       `json:"canonical_ref"`
 	Entry            *index.Entry `json:"-"`
 	CanonicalLine    string       `json:"canonical_line"`
+	sectionDirectory string       // Repository-relative directory resolved against the full Code Volume.
 	SourceSection    string       `json:"source_section,omitempty"`
 	SourceLineNumber int          `json:"source_line_number"`
 }

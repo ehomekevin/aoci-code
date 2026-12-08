@@ -186,6 +186,8 @@ var requiredEntryWriteMessages = map[string][]any{
 	"entry.repair.cause.database_batch_incomplete_many":                 {15, 3, 12, 10, "database://primary/public/t1", 2},
 	"entry.repair.cause.optimization_batch_incomplete":                  {3, 2, 1, "pkg/a.go"},
 	"entry.repair.cause.optimization_batch_incomplete_many":             {15, 3, 12, 10, "pkg/a.go", 2},
+	"entry.repair.action.current_batch":                                 {"fix"},
+	"entry.repair.action.fresh_batch":                                   {"fix"},
 	"entry.repair.action.f_runes":                                       {160},
 	"entry.repair.action.r_items":                                       {8},
 	"entry.repair.action.r_runes":                                       {360},
@@ -1140,13 +1142,17 @@ func handleMCPUpdateBatchReviewed(
 		RootOverview:  alignment.rootOverview,
 		NextCommands:  alignment.nextCommands,
 	}
-	if outcome != nil && len(outcome.Deferred) > 0 {
-		result.Findings = machineFindings(outcome.Deferred)
-		result.RetryScope = repairRetryScope(outcome.Deferred)
-		result.NextAction = machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch
-	}
 	if alignment.finishSiblings {
 		result.NextAction = mcpMessage("maintain.finish_parallel_wave")
+	}
+	if outcome != nil && len(outcome.Deferred) > 0 {
+		result.Findings = append(machineFindings(nil), outcome.Deferred...)
+		for i := range result.Findings {
+			finding := &result.Findings[i]
+			finding.SafeRepairAction = writeMessage("entry.repair.action.fresh_batch", candidateRepairAdvice(*finding))
+		}
+		result.RetryScope = repairRetryScope(outcome.Deferred)
+		result.NextAction = machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch
 	}
 	if alignment.snapshotLockFailure != "" {
 		result.omitRemaining = true

@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/aoci-spec/aoci-code/internal/machinecontract"
 )
 
 // One repair_required response names every candidate the model has to fix.
@@ -103,4 +105,47 @@ func TestApplyValidKeepsRejectedEntriesPending(t *testing.T) {
 		t.Fatalf("pending: %s", heldCandidatePaths(plan))
 	}
 	alignVolumes(t, client, fixtureEntryLine)
+}
+
+func TestPartialWriteRepairActionsUseFreshBindings(t *testing.T) {
+	root, batchID, entries := mixedRepairBatch(t)
+	client := connectMCPClient(t, root)
+	args := map[string]any{"code_batch_id": batchID, "entries": entries}
+	for _, partial := range []bool{false, true} {
+		args["apply_valid"] = partial
+		output := callVolumeTool(t, client, "aoci_update_entry", args)
+		var result struct {
+			NextAction string `json:"next_action"`
+			Findings   []struct {
+				Index  int    `json:"candidate_index"`
+				Action string `json:"safe_repair_action"`
+			} `json:"findings"`
+		}
+		if err := json.Unmarshal([]byte(output), &result); err != nil || len(result.Findings) == 0 {
+			t.Fatalf("missing repair findings: %s", output)
+		}
+		count := 0
+		for _, finding := range result.Findings {
+			if finding.Index == 0 {
+				continue
+			} // Alignment diagnostics are separate from candidate repairs.
+			count++
+			action := finding.Action
+			sameBatch := strings.Contains(action, "same complete batch") || strings.Contains(action, "同一完整批次")
+			if sameBatch == partial || !strings.Contains(action, "Meta") {
+				t.Fatalf("apply_valid=%v: wrong field or batch guidance: %s; result: %s", partial, action, output)
+			}
+			if partial && (!strings.Contains(action, "aoci_maintain") || !strings.Contains(action, "batch_id") ||
+				result.NextAction != machinecontract.ActionCallNoArgumentMaintainForCurrentMachineBatch) {
+				t.Fatalf("partial result lacks fresh batch and binding instructions: %s", output)
+			}
+		}
+		if count != 2 {
+			t.Fatalf("expected two rejected candidates, got %d", count)
+		}
+	}
+	plan := maintainVolumeResult(t, root)
+	if plan.CodePlan == nil || plan.CodePlan.BatchID == batchID || heldCandidatePaths(plan) != "pkg/a.go,pkg/c.go" {
+		t.Fatal("Maintain must issue a new batch containing only pending candidates")
+	}
 }

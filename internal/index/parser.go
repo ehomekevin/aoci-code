@@ -695,7 +695,8 @@ func commonDirPrefixOf(sections []*Section, pathOf func(*Section) string) string
 // ResolveRelPaths computes every entry's RelPath (forward slashes) against the repository root.
 // Section resolution (including relocation of a moved repository) goes through resolveSectionRels; the entries of
 // a section that cannot be resolved keep an empty RelPath (and take no part in path matching).
-func ResolveRelPaths(doc *Document, repoRoot string) {
+// It returns the resolved directory of each section in the complete document.
+func ResolveRelPaths(doc *Document, repoRoot string) map[*Section]string {
 	rels := resolveSectionRels(doc, repoRoot)
 	for _, sec := range doc.Sections {
 		relDir, ok := rels[sec]
@@ -712,6 +713,7 @@ func ResolveRelPaths(doc *Document, repoRoot string) {
 			e.RelPath = joined
 		}
 	}
+	return rels
 }
 
 // FindSectionForPath locates the directory section relPath belongs to: an exact directory match (the semantics of the platform's insertIntoDirSection).

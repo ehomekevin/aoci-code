@@ -2,10 +2,13 @@ package mcptools
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/aoci-spec/aoci-code/internal/cognition"
+	"github.com/aoci-spec/aoci-code/internal/index"
 )
 
 // A passing Attestation of a partial scope proves that scope only: the
@@ -75,5 +78,53 @@ func verifyPartialScope(t *testing.T, scope string) {
 	all := checkpointV2ForTest(t, root, session, "first", overviewIn{Scope: cognition.ScopeAll})
 	if all.CognitionStateV2.DeliveryVerified || all.Assessment.Receipt.ModelFullReliable {
 		t.Fatalf("a whole-scope checkpoint borrowed the Code scope's proof: %+v", all)
+	}
+}
+
+// Reconstruct the Challenge from the delivered legacy projection without
+// access to the full index or to the checkout that produced its headers.
+func TestHistoricalDirectoryOverviewAttestsFromDeliveredBody(t *testing.T) {
+	root := buildVolumeRepo(t, true, false)
+	const scope = "dir:apps/web"
+	oldIndex := cognition.CodeVolumeMarker + "\n===/old/machine/checkout/===\n" + fixtureEntryLine("main.go") +
+		"\n===/old/machine/checkout/apps/web/===\n" + fixtureEntryLine("AGENTS.md") +
+		"\nnested/" + fixtureEntryLine("main.go") + "\n"
+	indexPath := filepath.Join(root, "aoci.code.txt")
+	if err := os.WriteFile(indexPath, []byte(oldIndex), 0644); err != nil {
+		t.Fatal(err)
+	}
+	client := connectMCPClient(t, root)
+	delivery := callVolumeTool(t, client, "aoci_overview", map[string]any{"scope": scope})
+	_, code, found := strings.Cut(delivery, "\n"+cognition.CodeVolumeMarker+"\n")
+	if !found {
+		t.Fatal("Code Volume missing from delivered overview")
+	}
+	code, _, _ = strings.Cut(code, "\n"+"<<<AOCI_OVERVIEW_BODY_END/v1 scope="+scope+">>>")
+	doc, _ := index.Parse(code)
+	index.ResolveRelPaths(doc, "/unrelated/reader")
+	var sequence []overviewChallengeTarget
+	for _, sec := range doc.Sections {
+		for _, e := range sec.Entries {
+			sequence = append(sequence, overviewChallengeTarget{ObjectIdentity: "code:" + e.RelPath, Tag: e.TagsRaw, CoreF: e.F})
+		}
+	}
+	if len(sequence) != 2 || sequence[0].ObjectIdentity != "code:apps/web/AGENTS.md" || sequence[1].ObjectIdentity != "code:apps/web/nested/main.go" {
+		t.Fatalf("identities decoded from delivered directory: %+v", sequence)
+	}
+	if strings.Contains(code, "/old/machine/") {
+		t.Fatal("projected Code Volume contains a historical checkout path")
+	}
+	challenge := buildOverviewChallenge(overviewMetadataValue(t, delivery, "challenge_index_sha256"), sequence)
+	if challenge.EntrySequenceSHA256 != overviewMetadataValue(t, delivery, "challenge_entry_sequence_sha256") {
+		t.Fatal("delivered directory does not reproduce the server's sequence")
+	}
+	report := completeAttestation(challenge, len(sequence), mustOverviewInt(t, delivery, "estimated_tokens"))
+	out := callVolumeTool(t, client, "aoci_overview", map[string]any{"scope": scope,
+		"host_delivery_confirmation": hostConfirmationFromOverview(t, delivery), "model_cognition_attestation": attestationMap(t, report)})
+	if overviewMetadataValue(t, out, "model_attestation") != "pass" || overviewMetadataValue(t, out, "model_full_cognition_reliable") != "false" {
+		t.Fatal(out)
+	}
+	if data, err := os.ReadFile(indexPath); err != nil || string(data) != oldIndex {
+		t.Fatal("directory overview modified the historical Code Volume", err)
 	}
 }
