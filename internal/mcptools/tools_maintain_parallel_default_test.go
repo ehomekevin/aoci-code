@@ -442,49 +442,56 @@ func TestARebindOnlyWaveBeyondOneBatchConverges(t *testing.T) {
 	}
 }
 
-// Work that fits one batch takes no lock, as Maintain never did: a lock held
-// elsewhere (a killed writer's, until it is reclaimed) does not hold up an
-// ordinary Maintain (scenario C2 on CI, 2026-11-20).
-func TestSingleBatchMaintainTakesNoLock(t *testing.T) {
+// An aligned inspection has no receipt to publish and does not wait for
+// the index lock used by authoring issuance.
+func TestAlignedMaintainTakesNoIssuanceLock(t *testing.T) {
 	root := buildManyFileVolumesRepo(t, 3)
+	session := connectMCPClient(t, root)
+	buildToAligned(t, session)
 	lock, err := afs.AcquireIndexLock(root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = lock.Release() }()
-	done := make(chan volumeMaintainResult, 1)
-	go func() { done <- maintainVolumeBatch(t, connectMCPClient(t, root)) }()
+	done := make(chan string, 1)
+	go func() { done <- callVolumeToolQuiet(session, "aoci_maintain", map[string]any{}) }()
 	select {
-	case result := <-done:
-		if len(result.Candidates) == 0 {
-			t.Fatalf("a single-batch Maintain issued nothing while the lock was held: %s", result.Status)
+	case raw := <-done:
+		var result volumeMaintainResult
+		if err := json.Unmarshal([]byte(raw), &result); err != nil || !result.Aligned ||
+			result.CodePlan != nil || len(result.Candidates) != 0 {
+			t.Fatalf("aligned Maintain did not finish without issuing a receipt: %s (%v)", raw, err)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("a single-batch Maintain waited for the index lock")
+		t.Fatal("aligned Maintain waited for the issuance lock")
 	}
 }
 
-// An unlocked single-batch Maintain must never drop a plan another session
-// recorded after this one looked: plan records are only removed under the lock.
-func TestUnlockedMaintainKeepsPlanRecordedMeanwhile(t *testing.T) {
+// A single-batch Maintain planned without a lock must not publish from that
+// view once a newer plan is on disk. It reloads before acting on the plan.
+func TestSingleBatchMaintainRestartsOnPlanRecordedBeforePublication(t *testing.T) {
 	root := buildManyFileVolumesRepo(t, 3)
-	record := filepath.Join(root, ".aoci", "drafts", "code-cognition", "parallel-other-session.json")
-	afterPlanRecordsCheck = func(string) {
-		if err := os.MkdirAll(filepath.Dir(record), 0o755); err != nil {
-			t.Error(err)
-		}
-		if err := os.WriteFile(record, []byte("{}"), 0o644); err != nil {
-			t.Error(err)
+	const added = "pkg/late/added_before_publish.go"
+	const record = ".aoci/drafts/code-cognition/parallel-other-session.json"
+	built := 0
+	original := afterPlanRecordsCheck
+	t.Cleanup(func() { afterPlanRecordsCheck = original })
+	afterPlanRecordsCheck = func(r string) {
+		if r == root {
+			built++
+			if built == 1 {
+				writeVolumeTestFile(t, root, added, "package late\nconst AddedBeforePublish = 1\n")
+				writeVolumeTestFile(t, root, record, "{}")
+			}
 		}
 	}
-	t.Cleanup(func() { afterPlanRecordsCheck = func(string) {} })
 	result := maintainVolumeBatch(t, connectMCPClient(t, root))
-	if len(result.Candidates) == 0 {
-		t.Fatalf("the single-batch Maintain issued nothing: %s", result.Status)
+	for _, candidate := range result.Candidates {
+		if candidate.Path == added && built >= 2 {
+			return
+		}
 	}
-	if _, err := os.Stat(record); err != nil {
-		t.Fatalf("an unlocked Maintain removed a plan record another session wrote: %v", err)
-	}
+	t.Fatalf("single-batch Maintain published its older snapshot (%d builds): %#v", built, result.CodePlan)
 }
 
 func TestMaintainLockFailureKeepsItsKind(t *testing.T) {
